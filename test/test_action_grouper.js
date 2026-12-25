@@ -43,7 +43,7 @@ describe('ActionGrouper', () => {
   it('joins a device set carrying the new group uid to the group created before it', () => {
     const g = new ActionGrouper();
     const create = row(100, 'tag:create', { name: 'Kids', obj: { type: 'group' } }, { action: { objectId: { uid: '5' } } });
-    const add = row(103, 'policy', { tags: [5] }, { target: 'AA:BB:CC:DD:EE:01', action: { mtype: 'set' } });
+    const add = row(103, 'policy', { tags: [5] }, { target: 'AA:BB:CC:DD:EE:01', action: { mtype: 'set' }, diff: ['tags'] });
     const other = row(104, 'policy', { tags: [6] }, { target: 'AA:BB:CC:DD:EE:02', action: { mtype: 'set' } });
     const otherPhone = row(105, 'policy', { tags: [5] }, { target: 'AA:BB:CC:DD:EE:03', action: { mtype: 'set' }, appInfo: { eid: 'phone-b' } });
     [create, add, other, otherPhone].forEach(r => g.group(r));
@@ -192,9 +192,9 @@ describe('ActionGrouper', () => {
   it('joins a device set to a new user\'s affiliated group', () => {
     const g = new ActionGrouper();
     const create = row(100, 'tag:create', { name: 'Ann', obj: { type: 'user' }, affiliated: { name: 'Ann devices' } }, { action: { objectId: { uid: '8', affiliatedUid: '9' } } });
-    const add = row(103, 'policy', { tags: [9] }, { target: 'AA:BB:CC:DD:EE:01', action: { mtype: 'set' } });
+    const add = row(103, 'policy', { tags: [9] }, { target: 'AA:BB:CC:DD:EE:01', action: { mtype: 'set' }, diff: ['tags'] });
     [create, add].forEach(r => g.group(r));
-    expect(add.action.group).to.eql({ anchor: 100, rule: 'create-group-with-devices' });
+    expect(add.action.group).to.eql({ anchor: 100, rule: 'create-user-with-devices' });
   });
 
   it('marks a scheduled sampleOnce automatic and groups manual latency target checks', () => {
