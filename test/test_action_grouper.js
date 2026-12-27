@@ -142,6 +142,15 @@ describe('ActionGrouper', () => {
   describe('activities', () => {
     beforeEach(() => withRules([], { activity: { idleSec: 60, maxSec: { default: 600 } } }));
 
+    it('reads back at least as far as the windows the grouper uses, whatever the table holds', () => {
+      withRules([], { activity: { idleSec: 60, maxSec: { default: 0, apAdopt: 'abc', import: 1800 } } });
+      expect(new ActionGrouper().lookbackSec()).to.equal(1800);
+      withRules([], { activity: { idleSec: 60, maxSec: { default: 0 } } });
+      expect(new ActionGrouper().lookbackSec()).to.equal(1200); // what maxSec() falls back to
+      withRules([], { activity: { idleSec: 60, maxSec: 'x' } });
+      expect(new ActionGrouper().lookbackSec()).to.equal(1200);
+    });
+
     it('folds the rows between begin and end under begin', () => {
       const g = new ActionGrouper();
       const rows = [row(100, 'activity:begin', { activityId: 'x1', kind: 'import' }), row(110, 'policy:create', {}),
