@@ -1,6 +1,7 @@
 {
   "version": 1,
-  "activity": {"idleSec":600,"maxSec":{"default":1200,"import":1800,"apAdopt":1200,"switchAdopt":1200,"apUpgrade":1200,"apBranch":1200}},
+  "activity": {"idleSec":600,"idleSecByKind":{"apAdopt":2400,"switchAdopt":1800},"maxSec":{"default":1200,"import":1800,"pairingRestore":1800,"apAdopt":2400,"switchAdopt":1800,"apUpgrade":1200,"apBranch":1200}},
+  "op": {"enabled":true},
   "automatic": [{"action":{"mtype":"cmd","item":["dhcpCheck","vpnProfile:list"]}},{"action":{"mtype":"cmd","item":"sampleOnce"},"value":{"action.value.save_result":{"ne":false}}}],
   "names": [
     {"id":"qos-rule-pause","allOf":["qos-rule-pause"]},
