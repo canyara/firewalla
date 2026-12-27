@@ -309,6 +309,51 @@ describe('ActionGrouper', () => {
       expect(rows[2].action.group).to.eql({ anchor: 100, rule: 'activity:apAdopt' });
     });
 
+    it('an activity kind named after an Object property still closes', () => {
+      const g = new ActionGrouper();
+      const act = { id: 'pk1', name: 'activity:__proto__' };
+      const rows = [opRow(100, 'activity:begin', act, { activityId: 'pk1', kind: '__proto__' }), row(800, 'p', {}),
+        opRow(900, 'p', { id: 'pk2', name: 'activity:constructor' }), opRow(1600, 'p', { id: 'pk2', name: 'activity:constructor' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action).to.not.have.property('group');
+      expect(rows[3].action.group).to.eql({ anchor: 1600, rule: 'activity:constructor' });
+      expect(g.phone('phone-a').ops.size).to.be.at.most(1);
+    });
+
+    it('an end carrying another op leaves that op\'s group alone', () => {
+      const g = new ActionGrouper();
+      const act = { id: 'e1', name: 'activity:import' };
+      const other = { id: 'e2', name: 'dmz-save' };
+      const rows = [opRow(100, 'p', other), opRow(101, 'activity:begin', act, { activityId: 'e1', kind: 'import' }),
+        opRow(102, 'activity:end', other, { activityId: 'e1', result: 'success' }), opRow(103, 'p', other)];
+      rows.forEach(r => g.group(r));
+      expect(rows[3].action.group).to.eql({ anchor: 100, rule: 'dmz-save' });
+    });
+
+    it('one op id under two names does not join', () => {
+      const g = new ActionGrouper();
+      const rows = [opRow(100, 'p', { id: 'n1', name: 'qos-rule-edit' }), opRow(101, 'p', { id: 'n1', name: 'dmz-save' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action).to.not.have.property('group');
+    });
+
+    it('an op with the activity\'s id under another name stays out of it', () => {
+      const g = new ActionGrouper();
+      const act = { id: 'n2', name: 'activity:import' };
+      const rows = [opRow(100, 'activity:begin', act, { activityId: 'n2', kind: 'import' }), opRow(101, 'p', { id: 'n2', name: 'dmz-save' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action).to.not.have.property('group');
+    });
+
+    it('a rules change drops what was grouped under the old ones', () => {
+      const g = new ActionGrouper();
+      g.group(opRow(100, 'p', { id: 'c1', name: 'x' }));
+      withRules(LINK, { activity: { idleSec: 60, maxSec: { default: 5 } } });
+      const r = opRow(110, 'p', { id: 'c1', name: 'x' });
+      g.group(r);
+      expect(r.action.group).to.eql({ anchor: 110, rule: 'x' });
+    });
+
     it('load rebuilds an open op group', () => {
       const g = new ActionGrouper();
       g.load([opRow(100, 'p', { id: 'o12', name: 'x' })]);

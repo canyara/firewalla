@@ -4432,6 +4432,9 @@ class netBot extends ControllerBot {
 
     if (rawmsg.mtype === "msg" && rawmsg.message.type === 'jsondata') {
       let msg = rawmsg.message.obj;
+      // first thing, so every reply below (refusals included), the handler, the MSP queue and the trace log
+      // see it; each batch child comes through here too
+      if (msg && msg.data) msg.data = ActionOp.normalize(msg.data);
       try {
         const appInfo = _.get(rawmsg, ['message', 'appInfo'])
         const { eid, version } = appInfo
@@ -4461,8 +4464,6 @@ class netBot extends ControllerBot {
         }
 
         msg.appInfo = appInfo;
-        // before the handler, the MSP queue and the action history see it; each batch child comes through here too
-        if (msg.data) msg.data = ActionOp.normalize(msg.data);
         if (rawmsg.message.obj.type === "jsonmsg") {
           let wltargets = await rclient.smembersAsync("sys:eid:whitelist:item") || [];
 

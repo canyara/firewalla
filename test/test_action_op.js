@@ -48,8 +48,10 @@ describe('ActionOp.normalize', () => {
     expect(ActionOp.normalize({ item: 'x', op: [id] })).to.eql({ item: 'x' });
   });
 
-  it('drops the name alone when it is invalid', () => {
-    expect(ActionOp.normalize({ item: 'x', op: { id, name: 'a/b' } }).op).to.eql({ id });
+  it('drops the whole op when a name is sent and is invalid', () => {
+    for (const bad of ['a/b', 'a'.repeat(65), 5, null, ['a']]) {
+      expect(ActionOp.normalize({ item: 'x', op: { id, name: bad } })).to.eql({ item: 'x' });
+    }
   });
 
   it('leaves data without op unchanged, and does not change the argument', () => {
