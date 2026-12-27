@@ -25,6 +25,7 @@ const log = require('../net2/logger.js')(__filename);
 const asyncNative = require('../util/asyncNative.js');
 
 const ControllerBot = require('../lib/ControllerBot.js');
+const ActionOp = require('../lib/ActionOp.js');
 
 const sem = require('../sensor/SensorEventManager.js').getInstance();
 
@@ -4460,6 +4461,8 @@ class netBot extends ControllerBot {
         }
 
         msg.appInfo = appInfo;
+        // before the handler, the MSP queue and the action history see it; each batch child comes through here too
+        if (msg.data) msg.data = ActionOp.normalize(msg.data);
         if (rawmsg.message.obj.type === "jsonmsg") {
           let wltargets = await rclient.smembersAsync("sys:eid:whitelist:item") || [];
 
