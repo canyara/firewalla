@@ -216,6 +216,108 @@ describe('ActionGrouper', () => {
     expect(set.action).to.not.have.property('group');
   });
 
+  describe('op from the App', () => {
+    const LINK = [{ id: 'pf', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }],
+      link: [{ anchor: 'action.value.k', follower: 'action.value.k' }], windowSec: 60 }];
+    const opRow = (ts, item, op, value = {}) => row(ts, item, value, { action: { op } });
+    beforeEach(() => withRules(LINK, { activity: { idleSec: 60, maxSec: { default: 600, apAdopt: 2400 }, idleSecByKind: { apAdopt: 2400 } } }));
+
+    it('same op joins with the first row self-anchored', () => {
+      const g = new ActionGrouper();
+      const rows = [opRow(100, 'policy:create', { id: 'o1', name: 'qos-rule-edit' }), opRow(101, 'policy:update', { id: 'o1', name: 'qos-rule-edit' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[0].action.group).to.eql({ anchor: 100, rule: 'qos-rule-edit' });
+      expect(rows[1].action.group).to.eql({ anchor: 100, rule: 'qos-rule-edit' });
+    });
+
+    it('a single-row op is named', () => {
+      const g = new ActionGrouper();
+      const r = opRow(100, 'policy:create', { id: 'o2', name: 'dmz-save' });
+      g.group(r);
+      expect(r.action.group).to.eql({ anchor: 100, rule: 'dmz-save' });
+    });
+
+    it('unnamed op stands alone', () => {
+      const g = new ActionGrouper();
+      const rows = [row(100, 'a', { k: 1 }), opRow(101, 'f', { id: 'o3' }, { k: 1 })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action).to.not.have.property('group');
+    });
+
+    it('op rows never link with rule rows', () => {
+      const g = new ActionGrouper();
+      const rows = [opRow(100, 'a', { id: 'o4', name: 'x' }, { k: 1 }), row(101, 'f', { k: 1 })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action).to.not.have.property('group');
+    });
+
+    it('different ops stay apart', () => {
+      const g = new ActionGrouper();
+      const rows = [opRow(100, 'p', { id: 'o5', name: 'x' }), opRow(101, 'p', { id: 'o6', name: 'x' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action.group).to.eql({ anchor: 101, rule: 'x' });
+    });
+
+    it('keeps a named other op out of an open activity', () => {
+      const g = new ActionGrouper();
+      const rows = [row(100, 'activity:begin', { activityId: 'act1', kind: 'import' }), opRow(101, 'p', { id: 'o7', name: 'qos-rule-edit' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action.group).to.eql({ anchor: 101, rule: 'qos-rule-edit' });
+    });
+
+    it('folds an unnamed op and the activity\'s own op into an open activity', () => {
+      const g = new ActionGrouper();
+      const act = { id: 'act2', name: 'activity:import' };
+      const rows = [opRow(100, 'activity:begin', act, { activityId: 'act2', kind: 'import' }), opRow(101, 'p', { id: 'o8' }),
+        opRow(102, 'p', act), row(103, 'p', {})];
+      rows.forEach(r => g.group(r));
+      for (const r of rows.slice(1)) expect(r.action.group).to.eql({ anchor: 100, rule: 'activity:import' });
+    });
+
+    it('activity end closes the op group', () => {
+      const g = new ActionGrouper();
+      const act = { id: 'act3', name: 'activity:import' };
+      const rows = [opRow(100, 'activity:begin', act, { activityId: 'act3', kind: 'import' }), opRow(101, 'p', act),
+        opRow(102, 'activity:end', act, { activityId: 'act3', result: 'success' }), opRow(103, 'p', act)];
+      rows.forEach(r => g.group(r));
+      expect(rows[2].action.group).to.eql({ anchor: 100, rule: 'activity:import' });
+      expect(rows[3].action.group).to.eql({ anchor: 103, rule: 'activity:import' });
+    });
+
+    it('op.enabled false runs the rules', () => {
+      withRules(LINK, { op: { enabled: false } });
+      const g = new ActionGrouper();
+      const rows = [opRow(100, 'a', { id: 'o9', name: 'x' }, { k: 1 }), opRow(101, 'f', { id: 'o10', name: 'y' }, { k: 1 })];
+      rows.forEach(r => g.group(r));
+      expect(rows[0].action).to.not.have.property('group');
+      expect(rows[1].action.group).to.eql({ anchor: 100, rule: 'pf' });
+    });
+
+    it('op group closes after maxSec', () => {
+      const g = new ActionGrouper();
+      const rows = [opRow(100, 'p', { id: 'o11', name: 'x' }), opRow(800, 'p', { id: 'o11', name: 'x' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action.group).to.eql({ anchor: 800, rule: 'x' });
+    });
+
+    it('idleSecByKind keeps an AP adoption open past idleSec', () => {
+      const g = new ActionGrouper();
+      const rows = [row(100, 'activity:begin', { activityId: 'ap1', kind: 'apAdopt' }), row(1000, 'p', {}),
+        row(2000, 'activity:end', { activityId: 'ap1', result: 'success' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action.group).to.eql({ anchor: 100, rule: 'activity:apAdopt' });
+      expect(rows[2].action.group).to.eql({ anchor: 100, rule: 'activity:apAdopt' });
+    });
+
+    it('load rebuilds an open op group', () => {
+      const g = new ActionGrouper();
+      g.load([opRow(100, 'p', { id: 'o12', name: 'x' })]);
+      const r = opRow(110, 'p', { id: 'o12', name: 'x' });
+      g.group(r);
+      expect(r.action.group).to.eql({ anchor: 100, rule: 'x' });
+    });
+  });
+
   it('reads [] and * in paths', () => {
     const v = ActionGrouper.values({ a: { n: { x: [{ id: 1 }, { id: 2 }], y: [{ id: 3 }] } } }, 'a.n.*[].id');
     expect(v).to.eql([1, 2, 3]);
