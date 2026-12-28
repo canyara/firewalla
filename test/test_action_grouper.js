@@ -903,6 +903,18 @@ describe('ActionGrouper', () => {
       expect(conf.partOnly).to.eql([]);
     });
 
+    it('skips an empty prefix or contains, which would match almost everything', () => {
+      const empty = [{ target: { prefix: '' } }, { value: { 'action.value.k': { prefix: '' } } }, { value: { 'action.value.k': { contains: '' } } }];
+      const rule = (id, m) => ({ id, anchor: { action: { item: 'a' } }, followers: [Object.assign({ action: { item: 'f' } }, m)], sameId: true, windowSec: 10 });
+      // eq and ne compare with "" as a value
+      withRules(empty.map((m, i) => rule(`r${i}`, m)).concat([rule('ok', { target: { eq: '' }, value: { 'action.value.k': { ne: '' }, 'action.value.j': { eq: '' } } })]),
+        { automatic: empty, partOnly: empty });
+      const conf = new ActionGrouper().config();
+      expect(conf.rules.map(r => r.id)).to.eql(['ok']);
+      expect(conf.automatic).to.eql([]);
+      expect(conf.partOnly).to.eql([]);
+    });
+
     it('keeps the first of two rules with one id, as the rules check rejects the second', () => {
       const other = { id: 'link', anchor: { action: { item: 'b' } }, followers: [{ action: { item: 'f' } }], sameId: true, windowSec: 10 };
       withRules([linkRule, other]);
