@@ -169,7 +169,24 @@ describe('ActionGrouper', () => {
         const acts = activities([row(1000, 'enableFeature', { featureName: 'game' }), commit(state)]);
         expect(_.map(acts, 'name'), JSON.stringify(state)).to.not.include('alarm-category-alarm-only');
       }
-      expect(activities([row(1000, 'enableFeature', { featureName: 'game' }), commit(1)])).to.eql([{ ts: [1000, 1002], name: 'alarm-category-alarm-only' }]);
+      const alarmOnly = set(1002, 'policy', { notify: { state: 1, ALARM_GAME: false }, vpn: { state: false } }, { diff: ['notify', 'vpn'] });
+      expect(activities([row(1000, 'enableFeature', { featureName: 'game' }), alarmOnly])).to.eql([{ ts: [1000, 1002], name: 'alarm-category-alarm-only' }]);
+    });
+
+    // FWAlarmTuningCategoryViewController -turnOffNotification: from muted, Send Alarm Only turns the type's notify
+    // keys off; a box commit that leaves notify as it was is another action
+    it('names no box commit that leaves notify unchanged a Send Alarm Only', () => {
+      const other = set(1002, 'policy', { notify: { state: 1, ALARM_GAME: false }, vpn: { state: false } }, { diff: ['vpn'] });
+      const acts = activities([row(1000, 'enableFeature', { featureName: 'game' }), other]);
+      expect(_.map(acts, 'name')).to.not.include('alarm-category-alarm-only');
+    });
+
+    // FWBox -commitData and -setAdBlockMode: the App's adblock_ext always has one mode "on"
+    it('names Ad Block on with a mode only from a commit that turns a mode on', () => {
+      const mode = userconfig => set(1001, 'policy', { adblock_ext: { fastmode: true, userconfig } }, { diff: ['adblock_ext'] });
+      expect(activities([row(1000, 'enableFeature', { featureName: 'adblock' }), mode({ ads: 'on' })])).to.eql([{ ts: [1000, 1001], name: 'adblock-enable-with-mode' }]);
+      const off = activities([row(1000, 'enableFeature', { featureName: 'adblock' }), mode({ ads: 'off' })]);
+      expect(_.map(off, 'name')).to.not.include('adblock-enable-with-mode');
     });
 
     it('names an edit of a VPN client profile an update, a plain delete or save not', () => {
