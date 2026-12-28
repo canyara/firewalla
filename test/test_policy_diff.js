@@ -16,7 +16,7 @@
 
 const chai = require('chai');
 const expect = chai.expect;
-const { policyDifference, storedForm } = require('../lib/PolicyDiff.js');
+const { policyDifference, storedForm, ruleUpdateDifference } = require('../lib/PolicyDiff.js');
 
 describe('policyDifference', () => {
   // the keys of Monitorable.defaultPolicy() these cases use
@@ -115,5 +115,52 @@ describe('policyDifference', () => {
   it('reads nothing from a missing stored policy or defaults', () => {
     expect(policyDifference({ monitor: true }, null, null)).to.eql(['monitor']);
     expect(policyDifference({ monitor: false }, undefined, undefined)).to.eql([]);
+  });
+});
+
+describe('ruleUpdateDifference', () => {
+  // a rule as pm2.getPolicy() reads it: redis gives strings, the Policy constructor parses only its own keys
+  // (dnsmasq_only, trust, upnp to booleans, scope and the other lists to arrays, empty lists dropped)
+  const stored = {
+    pid: '12', type: 'dns', target: 'example.com', action: 'block', direction: 'bidirection', disabled: '0',
+    dnsmasq_only: false, trust: false, upnp: false, useTLS: 'true', scope: ['AA:BB:CC:DD:EE:01'],
+    timestamp: '1798000000.123', updatedTime: '1798000100.5', activatedTime: '1798000100.6', lastActivatedTime: '1798000100.6',
+  };
+  // what the App sends back (FWPolicyMetaData toPayload, FWBox+Comms updatePolicy): numbers and booleans, guids []
+  const sent = Object.assign({}, stored, {
+    disabled: 0, dnsmasq_only: 0, trust: '', useTLS: true, guids: [], timestamp: 1798000000.123,
+    activatedTime: 1798000100.6, lastActivatedTime: 1798000100.6, updatedTime: 1798000999.1, // set by the handler
+  });
+
+  it('lists nothing for an edit that sends the stored rule back as numbers', () => {
+    // a box row: disabled 0 over "0" read diff [updatedTime, action, trust, useTLS, timestamp, disabled, direction, dnsmasq_only, guids]
+    const after = Object.assign({}, stored, { updatedTime: '1798000999.1' });
+    expect(ruleUpdateDifference(sent, stored, after)).to.eql([]);
+  });
+
+  it('lists only disabled and idleTs for a pause', () => {
+    // a box row: disabled 1 over "0" read diff [updatedTime, idleTs, useTLS, timestamp, lastActivatedTime, activatedTime, disabled, guids]
+    const until = Object.assign({}, sent, { disabled: 1, idleTs: 1798090000 });
+    const after = Object.assign({}, stored, { disabled: '1', idleTs: '1798090000', updatedTime: '1798000999.1' });
+    expect(ruleUpdateDifference(until, stored, after)).to.eql(['disabled', 'idleTs']);
+    // paused with no end: idleTs "" is not stored (updatePolicyAsync drops empty fields)
+    const always = Object.assign({}, sent, { disabled: 1, idleTs: '' });
+    expect(ruleUpdateDifference(always, stored, Object.assign({}, stored, { disabled: '1' }))).to.eql(['disabled']);
+  });
+
+  it('lists a field the user changed', () => {
+    const edit = Object.assign({}, sent, { target: 'example.org', scope: ['AA:BB:CC:DD:EE:02'] });
+    const after = Object.assign({}, stored, { target: 'example.org', scope: ['AA:BB:CC:DD:EE:02'] });
+    expect(ruleUpdateDifference(edit, stored, after)).to.eql(['target', 'scope']);
+  });
+
+  it('leaves out the fields the box sets itself and the fields the request did not send', () => {
+    const after = Object.assign({}, stored, { timestamp: '1798000999', activatedTime: '1798000999', lastActivatedTime: '1798000999', hitCount: '3', lastHitTs: '1798000999' });
+    expect(ruleUpdateDifference({ pid: '12', disabled: 0, timestamp: 1, activatedTime: 1, lastActivatedTime: 1, hitCount: 0, lastHitTs: 0 }, stored, after)).to.eql([]);
+    expect(ruleUpdateDifference({ pid: '12', notes: 'kids' }, stored, Object.assign({}, stored, { notes: 'kids', cronTime: '0 8 * * *' }))).to.eql(['notes']);
+  });
+
+  it('reads nothing from a request that is no object', () => {
+    expect(ruleUpdateDifference(null, stored, stored)).to.eql([]);
   });
 });

@@ -144,7 +144,7 @@ const VPNClient = require('../extension/vpnclient/VPNClient.js');
 const platform = require('../platform/PlatformLoader.js').getPlatform();
 const conncheck = require('../diagnostic/conncheck.js');
 const { delay, difference, networkChanges, withoutNewUuids, versionCompare, isValidCommonName, isCategoryDomainValid, isLocalDomainSuffixValid, gc, getPreferredName, alarmRef } = require('../util/util.js');
-const { policyDifference, storedForm } = require('../lib/PolicyDiff.js');
+const { policyDifference, storedForm, ruleUpdateDifference } = require('../lib/PolicyDiff.js');
 const { localDayStart } = require('../util/TimeSlot.js');
 const FRPSUCCESSCODE = 0;
 // copied from the alarm or traffic a rule was made from (AlarmManager2.buildPolicyFromAlarm, SuricataDetect) or its hits, not what the rule
@@ -606,6 +606,14 @@ class netBot extends ControllerBot {
       await extMgr._precedeRecord(msgid, data);
     } catch (err) {
       log.debug("Failed to record preceding state for", msgid, err.message);
+    }
+  }
+
+  async _precedeRuleUpdate(msgid, origin, diff) {
+    try {
+      await extMgr._precedeRecord(msgid, { origin, diff });
+    } catch (err) {
+      log.debug("Failed to record preceding rule for", msgid, err.message);
     }
   }
 
@@ -2845,11 +2853,15 @@ class netBot extends ControllerBot {
           throw { code: 409, msg: "policy already exists", data: samePolicies[0] }
         } else {
           // the whole rule, so the record still names it after the rule is deleted (#11892),
-          // without the raw flow of its last hit
-          await this._precedeRecord(msg.id, oldPolicy, policy, oldPolicy && _.omit(oldPolicy, ALARM_DERIVED_RULE_FIELDS));
+          // without the raw flow of its last hit. Nothing is stored yet: an update that fails changed no field
+          const origin = oldPolicy && _.omit(oldPolicy, ALARM_DERIVED_RULE_FIELDS);
+          await this._precedeRuleUpdate(msg.id, origin, []);
           policy.updatedTime = Date.now() / 1000;
           await pm2.updatePolicyAsync(policy)
           const newPolicy = await pm2.getPolicy(pid)
+          // the fields the update changed, read back as the box stores them: the App sends numbers for what
+          // redis keeps as strings, and the whole rule with the fields the box sets itself
+          if (newPolicy) await this._precedeRuleUpdate(msg.id, origin, ruleUpdateDifference(policy, oldPolicy, newPolicy));
           pm2.tryPolicyEnforcement(newPolicy, 'reenforce', oldPolicy)
           sem.emitEvent({
             type: "Policy:Updated",
