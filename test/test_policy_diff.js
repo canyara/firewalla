@@ -15,8 +15,9 @@
 'use strict';
 
 const chai = require('chai');
+const _ = require('lodash');
 const expect = chai.expect;
-const { policyDifference, storedForm, ruleUpdateDifference } = require('../lib/PolicyDiff.js');
+const { policyDifference, storedForm, ruleUpdateDifference, portForwardChange } = require('../lib/PolicyDiff.js');
 
 describe('policyDifference', () => {
   // the keys of Monitorable.defaultPolicy() these cases use
@@ -65,6 +66,16 @@ describe('policyDifference', () => {
     expect(policyDifference({ vpn: { state: true, noSNAT: false } }, stored, defaults, { merged })).to.eql(['vpn']);
     // a target whose setter replaces the object: the dropped sub-key is a change
     expect(policyDifference({ dnsmasq: { secondaryDnsServers: ['1.1.1.1'] } }, stored, defaults)).to.eql(['dnsmasq']);
+  });
+
+  it('counts vpn and dnsmasq sent as null, false, 0 or "" on the system target as no change', () => {
+    // HostManager.setPolicyAsync() stores Object.assign({}, stored, sent): a value that is no object leaves the stored one
+    const stored = { dnsmasq: { secondaryDnsServers: ['1.1.1.1'] }, vpn: { state: true } };
+    const merged = ['dnsmasq', 'vpn'];
+    for (const v of [null, false, 0, '', true])
+      expect(policyDifference({ vpn: v, dnsmasq: v }, stored, defaults, { merged }), JSON.stringify(v)).to.eql([]);
+    // a target whose setter replaces the object: null over a stored object is a change
+    expect(policyDifference({ vpn: null }, stored, defaults)).to.eql(['vpn']);
   });
 
   it('takes the change a processor decided for its key', () => {
@@ -160,7 +171,61 @@ describe('ruleUpdateDifference', () => {
     expect(ruleUpdateDifference({ pid: '12', notes: 'kids' }, stored, Object.assign({}, stored, { notes: 'kids', cronTime: '0 8 * * *' }))).to.eql(['notes']);
   });
 
+  it('lists the stored field a renamed request field changed', () => {
+    // the Policy constructor stores i.target as target, i.type as type, and the identities sent in scope as guids
+    const legacy = { pid: '12', 'i.target': 'example.org' };
+    expect(ruleUpdateDifference(legacy, stored, Object.assign({}, stored, { target: 'example.org' }))).to.eql(['target']);
+    expect(ruleUpdateDifference({ pid: '12', 'i.type': 'domain' }, stored, Object.assign({}, stored, { type: 'domain' }))).to.eql(['type']);
+    const peer = { pid: '12', scope: ['AA:BB:CC:DD:EE:01', 'wg_peer:peer-1'] };
+    expect(ruleUpdateDifference(peer, stored, Object.assign({}, stored, { guids: ['wg_peer:peer-1'] }))).to.eql(['guids']);
+    // a type change re-cases the stored target
+    const mac = Object.assign({}, stored, { type: 'ip', target: 'aa:bb:cc:dd:ee:09' });
+    expect(ruleUpdateDifference({ pid: '12', type: 'mac' }, mac, Object.assign({}, mac, { type: 'mac', target: 'AA:BB:CC:DD:EE:09' }))).to.eql(['type', 'target']);
+    // a stored field the request did not touch still stays out
+    expect(ruleUpdateDifference(legacy, stored, Object.assign({}, stored, { target: 'example.org', notes: 'x' }))).to.eql(['target']);
+  });
+
+  it('leaves out every field the box writes on a stored rule, whatever stale copy the App sends back', () => {
+    const before = Object.assign({}, stored, { appTimeUsed: '3', disturbTimeUsed: '4', statsResetTs: '1798000500', lastHitFlow: '{"kind":"flow","ts":2}',
+      zssidsDeviceIPs: '192.168.1.5', dmzModeSuspended: '1', affectedPids: ['7'] });
+    const edit = Object.assign({}, before, { notes: 'kids', appTimeUsed: 2, disturbTimeUsed: 1, statsResetTs: 1, lastHitFlow: { kind: 'flow', ts: 1 },
+      zssidsDeviceIPs: '', dmzModeSuspended: '', affectedPids: [] });
+    expect(ruleUpdateDifference(edit, before, Object.assign({}, edit, { notes: 'kids' }))).to.eql(['notes']);
+  });
+
   it('reads nothing from a request that is no object', () => {
     expect(ruleUpdateDifference(null, stored, stored)).to.eql([]);
+  });
+});
+
+describe('portForwardChange', () => {
+  // the forwarder's own match, by dport alone here
+  const find = maps => m => _.findIndex(maps, s => _.isPlainObject(s) && s.dport === m.dport);
+  const enabled = { dport: '80', toPort: '80', protocol: 'tcp', toMac: 'AA:BB:CC:DD:EE:01', enabled: true, state: true };
+  const maps = [enabled, { dport: '81', toPort: '81', protocol: 'tcp', toMac: 'AA:BB:CC:DD:EE:01', enabled: false }];
+
+  it('counts a request identical to an enabled stored forward as no change, addPort returns early', () => {
+    expect(portForwardChange(Object.assign({}, enabled), maps, find(maps))).to.eql({ change: 'updated', changed: false });
+    // the processor takes a missing enabled as true
+    expect(portForwardChange(_.omit(enabled, 'enabled'), maps, find(maps))).to.eql({ change: 'updated', changed: false });
+  });
+
+  it('counts a changed enabled or schedule as an update and a forward the box lacks as a creation', () => {
+    expect(portForwardChange(Object.assign({}, enabled, { enabled: false }), maps, find(maps))).to.eql({ change: 'updated', changed: true });
+    expect(portForwardChange(Object.assign({}, enabled, { cronTime: '0 8 * * *', duration: 3600 }), maps, find(maps))).to.eql({ change: 'updated', changed: true });
+    expect(portForwardChange({ dport: '81', toPort: '81', protocol: 'tcp', toMac: 'AA:BB:CC:DD:EE:01' }, maps, find(maps))).to.eql({ change: 'updated', changed: true });
+    expect(portForwardChange({ dport: '82', toPort: '82', protocol: 'tcp', toMac: 'AA:BB:CC:DD:EE:01' }, maps, find(maps))).to.eql({ change: 'created', changed: true });
+  });
+
+  it('takes a state the processor reads as false as a removal', () => {
+    // portforward.js applyRequestJob: obj.state == false
+    for (const state of [false, 0, '0', ''])
+      expect(portForwardChange(Object.assign({}, enabled, { state }), maps, find(maps)), JSON.stringify(state)).to.eql({ change: 'deleted', changed: true });
+    // removePort() of a forward the forwarder does not have changes nothing
+    expect(portForwardChange({ dport: '82', state: '0' }, maps, find(maps))).to.eql({ change: 'deleted', changed: false });
+  });
+
+  it('reads nothing from a request that is no object', () => {
+    expect(portForwardChange(null, maps, find(maps))).to.equal(null);
   });
 });

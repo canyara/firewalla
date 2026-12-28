@@ -144,7 +144,7 @@ const VPNClient = require('../extension/vpnclient/VPNClient.js');
 const platform = require('../platform/PlatformLoader.js').getPlatform();
 const conncheck = require('../diagnostic/conncheck.js');
 const { delay, difference, networkChanges, withoutNewUuids, versionCompare, isValidCommonName, isCategoryDomainValid, isLocalDomainSuffixValid, gc, getPreferredName, alarmRef } = require('../util/util.js');
-const { policyDifference, storedForm, ruleUpdateDifference } = require('../lib/PolicyDiff.js');
+const { policyDifference, storedForm, ruleUpdateDifference, portForwardChange } = require('../lib/PolicyDiff.js');
 const { localDayStart } = require('../util/TimeSlot.js');
 const FRPSUCCESSCODE = 0;
 // copied from the alarm or traffic a rule was made from (AlarmManager2.buildPolicyFromAlarm, SuricataDetect) or its hits, not what the rule
@@ -1125,33 +1125,37 @@ class netBot extends ControllerBot {
 
         // tag id lists as the loop below stores them, so the diff compares like with like
         value = storedForm(value);
-        let orig = await monitorable.loadPolicyAsync();
-        // _notify() writes the system's notify whatever the target: diff and record against that one
-        if (_.has(value, "notify") && monitorable !== this.hostManager) {
-          const systemPolicy = await this.hostManager.loadPolicyAsync();
-          orig = _.has(systemPolicy, "notify") ? Object.assign({}, orig, { notify: systemPolicy.notify }) : _.omit(orig, "notify");
-        }
-        // a port forward request looks the same added or edited: the forwarder's own match tells
+        // also refreshes the cached policy the setters compare against (Monitorable setPolicyAsync())
+        const orig = await monitorable.loadPolicyAsync();
+        // the rest only records the request: a failure here loses the record, never the change
         let pfChange = null;
-        if (_.isPlainObject(value.portforward)) {
-          const pf = value.portforward;
-          const PortForward = require('../extension/portforward/portforward.js');
-          const config = await rclient.getAsync('extension.portforward.config').then(JSON.parse).catch(() => null);
-          const found = PortForward.prototype.find.call({ config: config || { maps: [] } }, pf) >= 0;
-          pfChange = pf.state === false || pf.state === 0 ? "deleted" : found ? "updated" : "created";
-          // removePort() of a forward the forwarder does not have changes nothing
-          if (pfChange === "deleted" && !found) pfChange = null;
+        try {
+          let recorded = orig;
+          // _notify() writes the system's notify whatever the target: diff and record against that one
+          if (_.has(value, "notify") && monitorable !== this.hostManager) {
+            const systemPolicy = await this.hostManager.loadPolicyAsync();
+            recorded = _.has(systemPolicy, "notify") ? Object.assign({}, orig, { notify: systemPolicy.notify }) : _.omit(orig, "notify");
+          }
+          // a port forward request looks the same added or edited: the forwarder's own match tells
+          if (_.isPlainObject(value.portforward)) {
+            const PortForward = require('../extension/portforward/portforward.js');
+            const config = await rclient.getAsync('extension.portforward.config').then(JSON.parse).catch(() => null);
+            const maps = _.isArray(_.get(config, "maps")) ? config.maps : [];
+            pfChange = portForwardChange(value.portforward, maps, pf => PortForward.prototype.find.call({ config: { maps } }, pf));
+          }
+          // origin is recorded as stored; a key never stored is no change when the request sends its default.
+          // The system setter merges some keys into the stored object (HostManager setPolicyAsync()); the forwards
+          // live in extension.portforward.config, not in the policy
+          await this._precedeRecord(msg.id, recorded, value, undefined, {
+            defaults: monitorable.constructor.defaultPolicy(),
+            merged: monitorable === this.hostManager ? HostManager.mergedPolicyKeys() : [],
+            decided: pfChange ? { portforward: pfChange.changed } : {},
+          });
+        } catch (err) {
+          log.debug("Failed to record preceding policy for", msg.id, err.message);
         }
-        // origin is recorded as stored; a key never stored is no change when the request sends its default.
-        // The system setter merges some keys into the stored object (HostManager setPolicyAsync()); the forwards
-        // live in extension.portforward.config, not in the policy
-        await this._precedeRecord(msg.id, orig, value, undefined, {
-          defaults: monitorable.constructor.defaultPolicy(),
-          merged: monitorable === this.hostManager ? HostManager.mergedPolicyKeys() : [],
-          decided: _.isPlainObject(value.portforward) ? { portforward: Boolean(pfChange) } : {},
-        });
-        if (target === "0.0.0.0" && _.isPlainObject(value.portforward))
-          this.noteRequestChange(msg, pfChange || "deleted");
+        if (target === "0.0.0.0" && pfChange)
+          this.noteRequestChange(msg, pfChange.change);
 
         let skipBgSave = false;
         const valueKeys = Object.keys(value);
