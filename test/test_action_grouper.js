@@ -638,6 +638,18 @@ describe('ActionGrouper', () => {
       expect(rows[6].action.group).to.eql({ followers: [{ ts: 300, rule: 'apart' }] });
     });
 
+    it('skips a rule whose flag, window or id has the wrong type, and still runs the valid rule after it', () => {
+      const base = { anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], link: [{ anchor: 'action.value.k', follower: 'action.value.k' }], windowSec: 10 };
+      const bad = [{ adjacent: 'false' }, { sameId: 1 }, { distinctId: 'true' }, { before: 'false' }, { adjacent: null },
+        { windowSec: true }, { windowSec: [10] }, { windowSec: 'Infinity' }, { windowSec: '10' }, { windowSec: Infinity }, { id: 5 }, { id: ['x'] }];
+      withRules(bad.map((b, i) => Object.assign({ id: `bad${i}` }, base, b)).concat([Object.assign({ id: 'good' }, base)]));
+      const g = new ActionGrouper();
+      expect(g.config().rules.map(r => r.id)).to.eql(['good']);
+      const rows = [row(100, 'a', { k: 1 }), row(101, 'x'), row(102, 'f', { k: 1 })];
+      rows.forEach(r => g.group(r));
+      expect(rows[2].action.group).to.eql({ anchor: 100, rule: 'good' });
+    });
+
     it('skips a rule that asks for both sameId and distinctId', () => {
       withRules([{ id: 'both', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], sameId: true, distinctId: true, windowSec: 10 }]);
       expect(new ActionGrouper().config().rules).to.eql([]);
@@ -956,6 +968,45 @@ describe('ActionGrouper', () => {
       g.group(next);
       // a link to 101 would carry 101's saved link to the other op's row at 100
       expect(next.action.group).to.eql({ anchor: 102, rule: 'dmz-save' });
+    });
+
+    it('replay opens no op on a row a stale row\'s saved link made stale', () => {
+      const g = new ActionGrouper();
+      const first = opRow(100, 'policy:create', { id: 'd1', name: 'dmz-save' });
+      first.action.group = { anchor: 100, rule: 'dmz-save' };
+      const second = opRow(101, 'policy:create', { id: 'd2', name: 'dmz-save' });
+      second.action.group = { anchor: 100, rule: 'dmz-save' };
+      g.load([first, second]);
+      // readers join 100 and 101: a new row of op d1 linked to 100 would join op d2's row
+      const more = opRow(102, 'policy:update', { id: 'd1', name: 'dmz-save' });
+      g.group(more);
+      expect(more.action.group).to.eql({ anchor: 102, rule: 'dmz-save' });
+    });
+
+    it('replay keeps an activity closed whose saved rows came before its begin, after the clock stepped back', () => {
+      const g = new ActionGrouper();
+      const begin = row(200, 'activity:begin', { activityId: 'imp', kind: 'import' });
+      const member = row(100, 'x', { k: 1 });
+      member.action.group = { anchor: 200, rule: 'activity:import' };
+      const end = row(110, 'activity:end', { activityId: 'imp' });
+      end.action.group = { anchor: 200, rule: 'activity:import' };
+      g.load(_.sortBy([begin, member, end], 'ts'));
+      const later = row(210, 'x', { k: 2 });
+      g.group(later);
+      expect(later.action).to.not.have.property('group');
+    });
+
+    it('replay opens no op on a row a stale row saved earlier links to', () => {
+      const g = new ActionGrouper();
+      // the clock stepped back: op d2's row at 90 was linked to op d1's first row at 100
+      const second = opRow(90, 'policy:create', { id: 'd2', name: 'dmz-save' });
+      second.action.group = { anchor: 100, rule: 'dmz-save' };
+      const first = opRow(100, 'policy:create', { id: 'd1', name: 'dmz-save' });
+      first.action.group = { anchor: 100, rule: 'dmz-save' };
+      g.load([second, first]);
+      const more = opRow(102, 'policy:update', { id: 'd1', name: 'dmz-save' });
+      g.group(more);
+      expect(more.action.group).to.eql({ anchor: 102, rule: 'dmz-save' });
     });
 
     it('a replayed activity end closes its op even when the begin was cut', () => {
