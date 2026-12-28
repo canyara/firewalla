@@ -236,6 +236,26 @@ describe('Test ControllerBot.recordTracelog refs', function () {
     expect(action.action).to.eql({ mtype: 'cmd', item: 'activity:begin', value: { activityId: 'a1', kind: 'import', selected: ['rules'], from: { model: 'gold', version: '1.990' } } });
   });
 
+  it('records the action when deleting the precede record fails, without an unhandled rejection', async () => {
+    const bot = Object.create(ControllerBot.prototype);
+    const msg = { id: 'tracelog-test-del-fails', mtype: 'cmd', target: '0.0.0.0', appInfo, data: { item: 'policy:delete', value: { policyID: '1' } } };
+    const delAsync = rclient.delAsync;
+    let unhandled = null;
+    const onUnhandled = err => { unhandled = err };
+    process.on('unhandledRejection', onUnhandled);
+    rclient.delAsync = () => Promise.reject(new Error('redis down'));
+    try {
+      events = [];
+      await bot.recordTracelog(msg, { code: 200 });
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } finally {
+      rclient.delAsync = delAsync;
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).to.equal(null);
+    expect(events.filter(e => e.type === 'RecordAction').length).to.equal(1);
+  });
+
   it('records what netbot noted the request did, never a change the request sent', async () => {
     const bot = Object.create(ControllerBot.prototype);
     const msg = { id: 'tracelog-test-change', mtype: 'set', target: '0.0.0.0', appInfo, data: { item: 'policy', value: { portforward: { dport: '80', toPort: '80', protocol: 'tcp', toMac: 'aa:bb:cc:dd:ee:ff' } }, change: 'deleted' } };
