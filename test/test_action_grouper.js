@@ -216,6 +216,34 @@ describe('ActionGrouper', () => {
       expect(activities([row(1000, 'enableFeature', { featureName: 'game' }), alarmOnly])).to.eql([{ ts: [1000, 1002], name: 'alarm-category-alarm-only' }]);
     });
 
+    // FWAlarmUtility -getAlarmFeatureName: and -getNotifKey: of each alarm type Send Alarm Only reaches from muted
+    const ALARM_NOTIFY_KEYS = { cyber_security: ['ALARM_INTEL', 'ALARM_BRO_NOTICE', 'ALARM_CUSTOMIZED_SECURITY'], large_upload: ['ALARM_BEHAVIOR'],
+      large_upload_2: ['ALARM_LARGE_UPLOAD_2'], game: ['ALARM_GAME'], video: ['ALARM_VIDEO'], new_device: ['ALARM_NEW_DEVICE'], porn: ['ALARM_PORN'],
+      vpn_client_connection: ['ALARM_VPN_CLIENT_CONNECTION'], alarm_upnp: ['ALARM_UPNP'], device_online: ['ALARM_DEVICE_BACK_ONLINE'],
+      device_offline: ['ALARM_DEVICE_OFFLINE'], abnormal_bandwidth_usage: ['ALARM_ABNORMAL_BANDWIDTH_USAGE'], vpn_disconnect: ['ALARM_VPN_DISCONNECT'],
+      vpn_restore: ['ALARM_VPN_RESTORE'], dual_wan: ['ALARM_DUAL_WAN'] };
+
+    it('names Send Alarm Only only from a commit that turns the type\'s own notify keys off', () => {
+      const commit = (value, origin) => set(1002, 'policy', { notify: Object.assign({ state: 1 }, value) }, { origin: { notify: Object.assign({ state: 1 }, origin) }, diff: ['notify'] });
+      const off = keys => _.fromPairs(keys.map(k => [k, false]));
+      for (const [featureName, keys] of Object.entries(ALARM_NOTIFY_KEYS)) {
+        // the App sends all the type's keys false; they were on (true or never stored)
+        for (const origin of [{}, _.fromPairs(keys.map(k => [k, true]))]) {
+          const acts = activities([row(1000, 'enableFeature', { featureName }), commit(off(keys), origin)]);
+          expect(acts, `${featureName} ${JSON.stringify(origin)}`).to.eql([{ ts: [1000, 1002], name: 'alarm-category-alarm-only' }]);
+        }
+        // another type's keys turned off, the type's own left as they were
+        const other = featureName === 'game' ? ['ALARM_PORN'] : ['ALARM_GAME'];
+        const acts = activities([row(1000, 'enableFeature', { featureName }), commit(off(other), {})]);
+        expect(_.map(acts, 'name'), featureName).to.not.include('alarm-category-alarm-only');
+      }
+      // F7: Game on with notification (a single enableFeature) while its key was already off, then Porn notifications on
+      const pornOn = commit({ ALARM_GAME: false, ALARM_PORN: true }, { ALARM_GAME: false, ALARM_PORN: false });
+      expect(_.map(activities([row(1000, 'enableFeature', { featureName: 'game' }), pornOn]), 'name')).to.not.include('alarm-category-alarm-only');
+      const zero = commit({ ALARM_GAME: false, ALARM_PORN: true }, { ALARM_GAME: 0, ALARM_PORN: false });
+      expect(_.map(activities([row(1000, 'enableFeature', { featureName: 'game' }), zero]), 'name')).to.not.include('alarm-category-alarm-only');
+    });
+
     // FWAlarmTuningCategoryViewController -turnOffNotification: from muted, Send Alarm Only turns the type's notify
     // keys off; a box commit that leaves notify as it was is another action
     it('names no box commit that leaves notify unchanged a Send Alarm Only', () => {
