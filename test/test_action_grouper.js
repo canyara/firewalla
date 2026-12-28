@@ -209,6 +209,24 @@ describe('ActionGrouper', () => {
       expect(remove).to.eql([{ ts: [2000, 2000.4, 2000.8], name: 'device-family-remove-exclusion' }]);
     });
 
+    it('keeps the AP isolation allow rules a reset deletes out of a device rules delete', () => {
+      // an AP isolation reset deletes the ap_allow rules between devices in one request (s4/ap1); moving a device
+      // into a group skips them (FWControlBase deleteHostAllPolicyAsync, skipSysAllowRule)
+      const apAllow = (pid, target) => ({ pid, purpose: 'ap_allow', action: 'allow', type: 'mac', target, scope: ['AA:AA:AA:AA:AA:01'] });
+      const reset = activities([
+        row(1000.03, 'policy:delete', { policyID: '77' }, { id: 'b1', origin: apAllow('77', 'AA:AA:AA:AA:AA:02') }),
+        row(1000.04, 'policy:delete', { policyID: '78' }, { id: 'b1', origin: apAllow('78', 'AA:AA:AA:AA:AA:03') }),
+      ]);
+      expect(_.map(reset, 'name')).to.not.include('device-rules-delete-all');
+      // a device's own block and allow rules, deleted when it moves into a group, still are
+      const own = (pid, target, action) => ({ pid, type: 'dns', action, target, scope: ['AA:AA:AA:AA:AA:01'] });
+      const moved = activities([
+        row(2000, 'policy:delete', { policyID: '90' }, { id: 'm1', origin: own('90', 'youtube.com', 'block') }),
+        row(2000.2, 'policy:delete', { policyID: '91' }, { id: 'm1', origin: own('91', 'example.com', 'allow') }),
+      ]);
+      expect(moved).to.eql([{ ts: [2000, 2000.2], name: 'device-rules-delete-all' }]);
+    });
+
     it('names only a Network Control write a network save', () => {
       const net = 'network:9f2c1a7e-1111-4c2b-9a51-000000000001';
       // DNS Booster and Ad Block Apply To with a network ticked
