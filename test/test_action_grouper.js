@@ -264,6 +264,29 @@ describe('ActionGrouper', () => {
       expect(rows[1].action.group).to.eql({ followers: [{ ts: 100, rule: 'pre' }] });
     });
 
+    // load() reads a capped window: an activity's begin or an op's first row can fall outside it
+    it('a replayed activity member whose begin was cut stays out of the rules', () => {
+      const g = new ActionGrouper();
+      const member = opRow(1050, 'a', { id: 'u7' }, { k: 1 });
+      member.action.group = { anchor: 500, rule: 'activity:apAdopt' };
+      const end = opRow(1051, 'activity:end', { id: 'u8' }, { activityId: 'act-1' });
+      end.action.group = { anchor: 500, rule: 'activity:apAdopt' };
+      g.load([member, end]);
+      const later = opRow(1052, 'f', { id: 'u9' }, { k: 1 });
+      g.group(later);
+      expect(later.action).to.not.have.property('group');
+    });
+
+    it('a replayed op row whose first row was cut keeps the op\'s window from that first row', () => {
+      const g = new ActionGrouper();
+      const kept = opRow(2000, 'policy:update', { id: 'x1', name: 'activity:apAdopt' });
+      kept.action.group = { anchor: 100, rule: 'activity:apAdopt' };
+      g.load([kept]);
+      const late = opRow(2601, 'policy:update', { id: 'x1', name: 'activity:apAdopt' });
+      g.group(late);
+      expect(late.action.group).to.eql({ anchor: 2601, rule: 'activity:apAdopt' });
+    });
+
     it('rules never join an unnamed op row with a named op row, either way', () => {
       const g = new ActionGrouper();
       const rows = [opRow(100, 'a', { id: 'n1', name: 'x' }, { k: 1 }), opRow(101, 'f', { id: 'u5' }, { k: 1 }),
