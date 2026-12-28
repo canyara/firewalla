@@ -139,6 +139,39 @@ describe('ActionGrouper', () => {
       expect(shortcut).to.eql([{ ts: [2000, 2001, 2002], name: 'device-vpn-client-turn-on' }]);
     });
 
+    it('names no VPN client save that stops a profile a connect, nor one that keeps it on a disconnect', () => {
+      const entry = (profileId, state) => ({ state, type: 'wireguard', wireguard: { profileId } });
+      // the box starts a client only for state true (HostManager vpnClient): a save with the profile off stops it
+      for (const state of [false, 0, '0']) {
+        const stop = activities([
+          row(2000, 'startVpnClient', { profileId: 'wg_home', type: 'wireguard' }),
+          set(2002, 'policy', { vpnClient: { multiClients: [entry('wg_home', state)] } }, { origin: { vpnClient: { multiClients: [entry('wg_home', true)] } }, diff: ['vpnClient'] }),
+        ]);
+        expect(_.map(stop, 'name'), JSON.stringify(state)).to.not.include('vpn-client-multi-connect');
+      }
+      // a stop, then a save that still lists the profile on: the App's disconnect drops it from the list
+      const kept = activities([
+        row(3000, 'stopVpnClient', { profileId: 'wg_home', type: 'wireguard' }),
+        set(3002, 'policy', { vpnClient: { multiClients: [entry('wg_home', true)] } }, { origin: { vpnClient: { multiClients: [entry('wg_home', true)] } }, diff: ['vpnClient'] }),
+      ]);
+      expect(_.map(kept, 'name')).to.not.include('vpn-client-multi-disconnect');
+      // the App's own disconnect of the last client still is one
+      const off = activities([
+        row(4000, 'stopVpnClient', { profileId: 'wg_home', type: 'wireguard' }),
+        set(4002, 'policy', { vpnClient: { multiClients: [] } }, { origin: { vpnClient: { multiClients: [entry('wg_home', true)] } }, diff: ['vpnClient'] }),
+      ]);
+      expect(off).to.eql([{ ts: [4000, 4002], name: 'vpn-client-multi-disconnect' }]);
+    });
+
+    it('names no box commit with notifications off a Send Alarm Only', () => {
+      const commit = state => set(1002, 'policy', { notify: { state, ALARM_GAME: false }, vpn: { state: false } }, { diff: ['vpn'] });
+      for (const state of [0, false]) {
+        const acts = activities([row(1000, 'enableFeature', { featureName: 'game' }), commit(state)]);
+        expect(_.map(acts, 'name'), JSON.stringify(state)).to.not.include('alarm-category-alarm-only');
+      }
+      expect(activities([row(1000, 'enableFeature', { featureName: 'game' }), commit(1)])).to.eql([{ ts: [1000, 1002], name: 'alarm-category-alarm-only' }]);
+    });
+
     it('names an edit of a VPN client profile an update, a plain delete or save not', () => {
       const multi = state => ({ vpnClient: { multiClients: state ? [{ state: true, type: 'openvpn', openvpn: { profileId: 'nordUS' } }] : [] } });
       // edit a connected 3rd-party profile: disconnect, delete, save under the same profileId, connect again
@@ -227,6 +260,26 @@ describe('ActionGrouper', () => {
       expect(moved).to.eql([{ ts: [2000, 2000.2], name: 'device-rules-delete-all' }]);
     });
 
+    it('keeps Internet rules of groups (target TAG) out of a device rules delete on the MAC', () => {
+      // a user's or network's Internet rule is a mac rule with the placeholder target TAG and the group in tag
+      const tagRule = (pid, tag, action) => ({ pid, type: 'mac', target: 'TAG', action, tag: [tag], direction: 'bidirection' });
+      for (const action of ['bypass', 'block']) {
+        const acts = activities([
+          row(1000, 'policy:delete', { policyID: '60' }, { id: 'c1', origin: tagRule('60', 'tag:5', action) }),
+          row(1000.1, 'policy:delete', { policyID: '61' }, { id: 'c1', origin: tagRule('61', 'tag:9', action) }),
+        ]);
+        expect(_.map(acts, 'name'), action).to.not.include('device-rules-delete-all-mac');
+        expect(_.map(acts, 'name'), action).to.not.include('device-rules-delete-all');
+      }
+      // two of a device's own rules on its MAC, deleted when it moves into a group, still are
+      const mac = (pid, action) => ({ pid, type: 'mac', target: 'AA:AA:AA:AA:AA:01', action, direction: 'bidirection' });
+      const moved = activities([
+        row(2000, 'policy:delete', { policyID: '70' }, { id: 'm1', origin: mac('70', 'block') }),
+        row(2000.1, 'policy:delete', { policyID: '71' }, { id: 'm1', origin: mac('71', 'allow') }),
+      ]);
+      expect(moved).to.eql([{ ts: [2000, 2000.1], name: 'device-rules-delete-all-mac' }]);
+    });
+
     it('keeps the template rule deletes of one legacy app rule out of a device rules delete', () => {
       // a legacy app rule (box without TLX target lists) is one template rule per app domain, each carrying the
       // App's app_uid; pausing, resuming or editing it deletes them in one request (deleteAppPolicy) and creates
@@ -250,6 +303,38 @@ describe('ActionGrouper', () => {
         row(2000.3, 'policy:delete', { policyID: '92' }, { id: 'm1', origin: _.omit(own('92', 'example.com', { action: 'allow' }), ['app_uid', 'app_name']) }),
       ]);
       expect(moved).to.eql([{ ts: [2000, 2000.1, 2000.2, 2000.3], name: 'device-rules-delete-all' }]);
+    });
+
+    it('names the delete and create again of a legacy app rule a pause, resume or edit, never a creation', () => {
+      // a box without TLX target lists: FWBox+Comms pausePolicy and updateAppPolicy delete the app rule's template
+      // rules in one request (deleteAppPolicy), then create them again with the same app_uid in the next
+      // (createPolicy -> createAppPolicy), disabled 1 for a pause
+      const uid = '4f1c2a9e-0b7d-4c55-9a51-3e2f00000002';
+      const template = (pid, target, disabled) => ({ pid, type: 'dns', action: 'block', target, app_name: 'tiktok', app_uid: uid, scope: ['AA:AA:AA:AA:AA:01'], disabled });
+      const redo = (from, to) => activities([
+        row(1000, 'policy:delete', { policyID: '40' }, { id: 'a1', origin: template('40', 'tiktok.com', from) }),
+        row(1000.1, 'policy:delete', { policyID: '41' }, { id: 'a1', origin: template('41', 'tiktokv.com', from) }),
+        row(1001, 'policy:create', _.omit(template('', 'tiktok.com', to), 'pid'), { id: 'b1' }),
+        row(1001.1, 'policy:create', _.omit(template('', 'tiktokv.com', to), 'pid'), { id: 'b1' }),
+      ]);
+      for (const [from, to, name] of [['0', 1, 'app-rule-pause-legacy'], ['1', 0, 'app-rule-resume-legacy'], ['0', 0, 'app-rule-edit-legacy'], ['1', 1, 'app-rule-edit-legacy']]) {
+        const acts = redo(from, to);
+        expect(_.map(acts, 'name'), `${from} -> ${to}`).to.not.include('app-rule-create-legacy-batch');
+        expect(nameOf(acts, 1001), `${from} -> ${to}`).to.equal(name);
+        expect(activityOf(acts, 1001), `${from} -> ${to}`).to.include.members([1000.1, 1001, 1001.1]);
+      }
+      // a new legacy app rule has an app_uid of its own: still a creation
+      const fresh = activities([
+        row(2000, 'policy:create', _.omit(template('', 'tiktok.com', 0), 'pid'), { id: 'c1' }),
+        row(2000.1, 'policy:create', _.omit(template('', 'tiktokv.com', 0), 'pid'), { id: 'c1' }),
+      ]);
+      expect(fresh).to.eql([{ ts: [2000, 2000.1], name: 'app-rule-create-legacy-batch' }]);
+      // deleting it right after it was made is no edit
+      const undo = activities([
+        row(3000, 'policy:create', _.omit(template('', 'tiktok.com', 0), 'pid'), { id: 'c2' }),
+        row(3001, 'policy:delete', { policyID: '50' }, { id: 'd2', origin: template('50', 'tiktok.com', '0') }),
+      ]);
+      expect(_.map(undo, 'name')).to.not.include('app-rule-edit-legacy');
     });
 
     it('names only a Network Control write a network save', () => {
