@@ -1,0 +1,70 @@
+/*    Copyright 2026 Firewalla Inc.
+ *
+ *    This program is free software: you can redistribute it and/or  modify
+ *    it under the terms of the GNU Affero General Public License, version 3,
+ *    as published by the Free Software Foundation.
+ *
+ *    This program is distributed in the hope that it will be useful,
+ *    but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *    GNU Affero General Public License for more details.
+ *
+ *    You should have received a copy of the GNU Affero General Public License
+ *    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+'use strict';
+
+const chai = require('chai');
+const expect = chai.expect;
+const { policyDifference } = require('../lib/PolicyDiff.js');
+
+describe('policyDifference', () => {
+  // the keys of Monitorable.defaultPolicy() these cases use
+  const defaults = { doh: { state: false }, safeSearch: { state: false }, monitor: true, acl: true, adblock: false, tags: [] };
+
+  it('compares a key never stored against its default', () => {
+    // a device whose policy was never saved in full, and the App's first full write
+    const sent = { doh: { state: false }, safeSearch: { state: false }, monitor: true, acl: true, adblock: false, tags: [] };
+    expect(policyDifference(sent, { tags: [] }, defaults)).to.eql([]);
+    expect(policyDifference({ doh: { state: false } }, {}, defaults)).to.eql([]);
+    expect(policyDifference({ monitor: true }, {}, defaults)).to.eql([]);
+  });
+
+  it('still lists a real change, also of a key never stored', () => {
+    expect(policyDifference({ doh: { state: true }, monitor: true }, { monitor: true }, defaults)).to.eql(['doh']);
+    expect(policyDifference({ monitor: false }, {}, defaults)).to.eql(['monitor']);
+    expect(policyDifference({ adblock: true }, { adblock: false }, defaults)).to.eql(['adblock']);
+    // a key without a default compares with nothing, as before
+    expect(policyDifference({ qos: { state: true } }, {}, defaults)).to.eql(['qos']);
+  });
+
+  it('takes a stored value over the default', () => {
+    expect(policyDifference({ monitor: true }, { monitor: false }, defaults)).to.eql(['monitor']);
+  });
+
+  it('counts false, null, empty string and missing as one value', () => {
+    expect(policyDifference({ adblock: false, family: null, note: '' }, {}, {})).to.eql([]);
+    expect(policyDifference({ doh: { state: false, server: '' } }, { doh: {} }, defaults)).to.eql([]);
+  });
+
+  it('compares only the sub-keys the request sent', () => {
+    // the box adds serverNetwork6 and portmapped to vpn itself (PolicyManager vpn())
+    const vpn = { state: true, serverNetwork: '10.1.1.0', netmask: '255.255.255.0', localPort: 1194, externalPort: 1194, protocol: 'udp' };
+    const stored = { vpn: Object.assign({ serverNetwork6: 'fd01::/64', portmapped: false }, vpn) };
+    expect(policyDifference({ vpn }, stored, defaults)).to.eql([]);
+    expect(policyDifference({ vpn: Object.assign({}, vpn, { state: false }) }, stored, defaults)).to.eql(['vpn']);
+    // nested objects too
+    expect(policyDifference({ app: { family: { state: true } } }, { app: { family: { state: true, mode: 'native' }, ap: {} } }, {})).to.eql([]);
+    expect(policyDifference({ app: { family: { state: false } } }, { app: { family: { state: true } } }, {})).to.eql(['app']);
+  });
+
+  it('compares lists and values of another type as a whole', () => {
+    expect(policyDifference({ tags: ['1'] }, { tags: ['1', '2'] }, defaults)).to.eql(['tags']);
+    expect(policyDifference({ doh: true }, { doh: { state: true } }, defaults)).to.eql(['doh']);
+  });
+
+  it('reads nothing from a missing stored policy or defaults', () => {
+    expect(policyDifference({ monitor: true }, null, null)).to.eql(['monitor']);
+    expect(policyDifference({ monitor: false }, undefined, undefined)).to.eql([]);
+  });
+});

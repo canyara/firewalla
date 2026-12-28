@@ -144,6 +144,7 @@ const VPNClient = require('../extension/vpnclient/VPNClient.js');
 const platform = require('../platform/PlatformLoader.js').getPlatform();
 const conncheck = require('../diagnostic/conncheck.js');
 const { delay, difference, networkChanges, withoutNewUuids, versionCompare, isValidCommonName, isCategoryDomainValid, isLocalDomainSuffixValid, gc, getPreferredName, alarmRef } = require('../util/util.js');
+const { policyDifference } = require('../lib/PolicyDiff.js');
 const { localDayStart } = require('../util/TimeSlot.js');
 const FRPSUCCESSCODE = 0;
 // copied from the alarm or traffic a rule was made from (AlarmManager2.buildPolicyFromAlarm, SuricataDetect) or its hits, not what the rule
@@ -590,13 +591,14 @@ class netBot extends ControllerBot {
     }
   }
 
-  // recordedOrigin replaces the changed fields as the recorded origin, the diff is still taken from orig
-  async _precedeRecord(msgid, orig, value, recordedOrigin) {
+  // recordedOrigin replaces the changed fields as the recorded origin, the diff is still taken from orig.
+  // defaults: a policy's default values, the diff compares a key orig never stored against them
+  async _precedeRecord(msgid, orig, value, recordedOrigin, defaults) {
     try {
       const data = {};
       if (value !== undefined && _.isObject(orig) && _.isObject(value)) {
         data.origin = _.pick(orig, Object.keys(value));
-        data.diff = difference(value, data.origin);
+        data.diff = defaults ? policyDifference(value, orig, defaults) : difference(value, data.origin);
         if (recordedOrigin) data.origin = recordedOrigin;
       } else {
         data.origin = orig;
@@ -1114,7 +1116,8 @@ class netBot extends ControllerBot {
         }
 
         const orig = await monitorable.loadPolicyAsync();
-        await this._precedeRecord(msg.id, orig, value);
+        // origin is recorded as stored; a key never stored is no change when the request sends its default
+        await this._precedeRecord(msg.id, orig, value, undefined, monitorable.constructor.defaultPolicy());
         // a port forward request looks the same added or edited: the forwarder's own match tells
         if (target === "0.0.0.0" && _.isPlainObject(value.portforward)) {
           const pf = value.portforward;
