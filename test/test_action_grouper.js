@@ -260,6 +260,37 @@ describe('ActionGrouper', () => {
       expect(_.map(off, 'name')).to.not.include('adblock-enable-with-mode');
     });
 
+    // every App box commit carries the whole box policy: adblock_ext and notify ride along unchanged. The App sends the
+    // commit of these flows only when the mode or the notify key changes (FWBox -setAdBlockMode: returns early, -commitData
+    // is nil when nothing is dirty; -turnOnAlarmOnly: checks isNotifEnable)
+    it('names no box commit that leaves the key unchanged an Ad Block mode or data plan alarm setting', () => {
+      const adblock = row(1000, 'enableFeature', { featureName: 'adblock' });
+      const mode = (userconfig, diff) => set(1001, 'policy', { adblock_ext: { fastmode: true, userconfig }, safeSearch: { state: true } }, { diff });
+      expect(activities([adblock, mode({ ads: 'on' }, ['adblock_ext'])])).to.eql([{ ts: [1000, 1001], name: 'adblock-enable-with-mode' }]);
+      expect(activities([adblock, mode({ 'ads-adv': 'on' }, ['adblock_ext'])])).to.eql([{ ts: [1000, 1001], name: 'adblock-strict' }]);
+      for (const userconfig of [{ ads: 'on' }, { 'ads-adv': 'on' }]) {
+        const names = _.map(activities([adblock, mode(userconfig, ['safeSearch'])]), 'name');
+        expect(names, JSON.stringify(userconfig)).to.not.include('adblock-enable-with-mode');
+        expect(names, JSON.stringify(userconfig)).to.not.include('adblock-strict');
+      }
+      // F6: Ad Block on with its mode, then SafeSearch on 3 s later
+      const safeSearch = activities([adblock, mode({ ads: 'on' }, ['adblock_ext']),
+        set(1004, 'policy', { adblock_ext: { fastmode: true, userconfig: { ads: 'on' } }, safeSearch: { state: true } }, { diff: ['safeSearch'] })]);
+      expect(activityOf(safeSearch, 1000)).to.eql([1000, 1001]);
+
+      const plan = row(2000, 'enableFeature', { featureName: 'data_plan_alarm' });
+      const notify = (value, origin, diff) => set(2001, 'policy', { notify: Object.assign({ state: 1 }, value) }, { origin: { notify: Object.assign({ state: 1 }, origin) }, diff });
+      const KEY = 'ALARM_OVER_DATA_PLAN_USAGE';
+      for (const [value, origin] of [[false, undefined], [false, true], [true, false], [0, true], [1, 0]]) {
+        const acts = activities([plan, notify({ [KEY]: value }, origin === undefined ? {} : { [KEY]: origin }, ['notify'])]);
+        expect(acts, `${value} from ${origin}`).to.eql([{ ts: [2000, 2001], name: 'data-plan-alarm-setting' }]);
+      }
+      for (const [value, origin, diff] of [[false, true, ['vpn']], [false, false, ['notify']], [true, true, ['notify']], [true, undefined, ['notify']]]) {
+        const acts = activities([plan, notify({ [KEY]: value }, origin === undefined ? {} : { [KEY]: origin }, diff)]);
+        expect(_.map(acts, 'name'), `${value} from ${origin} ${diff}`).to.not.include('data-plan-alarm-setting');
+      }
+    });
+
     // netbot deleteOvpnProfile throws for a running profile: the box records success false (code 400)
     it('names no stop after a failed profile delete a profile delete', () => {
       const acts = activities([
