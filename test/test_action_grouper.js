@@ -614,6 +614,18 @@ describe('ActionGrouper', () => {
       expect(nameOf(fresh, 1400)).to.equal('port-forward-save');
     });
 
+    // extension/portforward/portforward.js removes a forward on `state == false`, which "" passes too
+    it('keeps a port forward removal sent as "" out of the save, edit, new VIP and replace rules', () => {
+      const pf = (ts, fwd, id) => set(ts, 'policy', { portforward: fwd }, { id, diff: ['portforward'] });
+      const fwd = (dport, extra = {}) => Object.assign({ dport, toPort: dport, protocol: 'tcp', toMac: 'AA:BB:CC:00:00:09' }, extra);
+      const names = acts => _.map(acts, 'name');
+      expect(names(activities([pf(1000, fwd('80', { state: false }), 'b1'), pf(1000.2, fwd('81', { state: '' }), 'b1')]))).to.not.include('port-forward-edit');
+      expect(names(activities([pf(1100, fwd('82', { state: '' }), 'b2'), row(1100.3, 'policy:update', { pid: '5', purpose: 'port_forwarding' }, { id: 'b2' })]))).to.not.include('port-forward-save');
+      expect(names(activities([row(1200, 'vipProfile:create', { ip: '192.168.1.50', name: 'nas' }, { action: { objectId: { uid: 'vip:7' } } }),
+        pf(1210, fwd('83', { toIP: '192.168.1.50', toGuid: 'vip:7', state: '' }), 'b3')]))).to.not.include('port-forward-save-new-vip');
+      expect(names(activities([pf(1300, fwd('84', { state: false }), 'b4'), pf(1302, fwd('84', { state: '' }), 'b5')]))).to.not.include('port-forward-replace-overlapping');
+    });
+
     it('keeps a disconnect sent as 0 out of a selected VPN profile update', () => {
       const commit = (ts, state) => set(ts, 'policy', { vpnClient: { state, type: 'openvpn', openvpn: { profileId: 'P' } } }, { diff: ['vpnClient'] });
       const save = ts => row(ts, 'saveOvpnProfile', { profileId: 'P', type: 'openvpn' });
