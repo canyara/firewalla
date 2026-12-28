@@ -1043,6 +1043,10 @@ describe('ActionGrouper', () => {
       const device = row(300, 'policy', { vpnClientInited: 1 }, { target: 'AA:BB:CC:DD:EE:01', action: { mtype: 'set' }, diff: ['vpnClientInited'] });
       g.group(device);
       expect(device.action).to.not.have.property('partOnly');
+      // Tweaks -> Reset VPN Init (FWTweaksViewController) sets it back to false: a tap of its own
+      const reset = row(400, 'policy', Object.assign({}, box, { vpnClientInited: false }), { action: { mtype: 'set' }, diff: ['vpnClientInited'] });
+      g.group(reset);
+      expect(reset.action).to.not.have.property('partOnly');
     });
 
     it('drops a saved partOnly when it replays a row', () => {

@@ -3,7 +3,7 @@
   "activity": {"idleSec":600,"idleSecByKind":{"apAdopt":2400,"switchAdopt":1800},"maxSec":{"default":1200,"import":1800,"pairingRestore":1800,"apAdopt":2400,"switchAdopt":1800,"apUpgrade":1200,"apBranch":1200}},
   "op": {"enabled":true},
   "automatic": [{"action":{"mtype":"cmd","item":["dhcpCheck","vpnProfile:list"]}},{"action":{"mtype":"cmd","item":"sampleOnce"},"value":{"action.value.save_result":{"ne":false}}}],
-  "partOnly": [{"action":{"mtype":"cmd","item":["enableWebToken","stopGuardianSocketioServer","host:syncAppTimeUsageToTags"]}},{"action":{"mtype":"set","item":"policy"},"target":{"eq":"0.0.0.0"},"value":{"diff":{"eq":["vpnClientInited"]}}}],
+  "partOnly": [{"action":{"mtype":"cmd","item":["enableWebToken","stopGuardianSocketioServer","host:syncAppTimeUsageToTags"]}},{"action":{"mtype":"set","item":"policy"},"target":{"eq":"0.0.0.0"},"value":{"diff":{"eq":["vpnClientInited"]},"action.value.vpnClientInited":{"in":[true,1]}}}],
   "names": [
     {"id":"qos-rule-pause","allOf":["qos-rule-pause"]},
     {"id":"qos-rule-resume","allOf":["qos-rule-resume"]},
