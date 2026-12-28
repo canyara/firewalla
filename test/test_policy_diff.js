@@ -65,6 +65,14 @@ describe('policyDifference', () => {
     expect(policyDifference({ app: { family: { state: false } } }, { app: { family: { state: true } } }, {})).to.eql(['app']);
   });
 
+  it('keeps a null state apart from false inside an object, null is disabled and false unset', () => {
+    // SafeSearchPlugin and DNSCryptPlugin: state false follows the group or network, state null turns it off
+    expect(policyDifference({ safeSearch: { state: false } }, { safeSearch: { state: null } }, defaults)).to.eql(['safeSearch']);
+    expect(policyDifference({ doh: { state: null } }, { doh: { state: false } }, defaults)).to.eql(['doh']);
+    expect(policyDifference({ doh: { state: null } }, {}, defaults)).to.eql(['doh']);
+    expect(policyDifference({ safeSearch: { state: false } }, {}, defaults)).to.eql([]);
+  });
+
   it('compares lists and values of another type as a whole', () => {
     expect(policyDifference({ tags: ['1'] }, { tags: ['1', '2'] }, defaults)).to.eql(['tags']);
     expect(policyDifference({ doh: true }, { doh: { state: true } }, defaults)).to.eql(['doh']);
