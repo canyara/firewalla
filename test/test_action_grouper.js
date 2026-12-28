@@ -62,6 +62,313 @@ describe('ActionGrouper', () => {
     expect(again.action).to.not.have.property('group');
   });
 
+  describe('shipped rules do not misname', () => {
+    const set = (ts, item, value, more = {}) => row(ts, item, value, Object.assign({}, more, { action: Object.assign({ mtype: 'set' }, more.action) }));
+    // the activities readers build from the rows' links, named as readers name them: a names entry whose rules
+    // all linked it, else its one rule, else the first rule in file order that linked its earliest row
+    const activities = (rows) => {
+      const g = new ActionGrouper();
+      rows.forEach(r => g.group(r));
+      const parent = {};
+      const find = x => (parent[x] === undefined || parent[x] === x ? (parent[x] = x) : (parent[x] = find(parent[x])));
+      const rulesOf = {};
+      const join = (a, b, rule) => { parent[find(a)] = find(b); for (const t of [a, b]) (rulesOf[t] = rulesOf[t] || new Set()).add(rule) };
+      for (const r of rows) {
+        find(r.ts);
+        const gr = r.action.group;
+        if (!gr) continue;
+        if (gr.anchor !== undefined) join(r.ts, gr.anchor, gr.rule);
+        for (const f of gr.followers || []) join(r.ts, f.ts, f.rule);
+      }
+      const order = shipped.rules.map(x => x.id);
+      return Object.values(_.groupBy(rows.map(r => r.ts), find)).filter(ts => ts.length > 1).map(ts => {
+        const linked = _.uniq(_.flatMap(ts, t => [...(rulesOf[t] || [])]));
+        const entry = (shipped.names || []).find(n => n.allOf.every(a => linked.includes(a)));
+        const first = _.sortBy([...rulesOf[_.min(ts)]], id => order.indexOf(id))[0];
+        return { ts: _.sortBy(ts), name: entry ? entry.id : linked.length === 1 ? linked[0] : first };
+      });
+    };
+    const nameOf = (acts, ts) => _.get(acts.find(a => a.ts.includes(ts)), 'name', null);
+    const activityOf = (acts, ts) => _.get(acts.find(a => a.ts.includes(ts)), 'ts', [ts]);
+
+    it('has no rule for magic-mode-only pages or an MSP add retry', () => {
+      expect(_.intersection(shipped.rules.map(r => r.id), ['msp-add-box-retry', 'dev-reset-booting-flag',
+        'dev-rekey-toggle', 'dev-delete-all-vips', 'tweaks-reset-safe-launch'])).to.eql([]);
+      // Tweaks -> Reset Safe Launch
+      const tweaks = activities([row(500, 'resetBootingComplete', {}), set(500.4, 'mode', { mode: 'none' })]);
+      expect(tweaks).to.eql([]);
+      // remote support on, then off 70 s later with a failed cloud remove
+      const msp = 'msp-1';
+      const acts = activities([
+        set(3000, 'guardian.business', { id: msp, name: 'Firewalla Support', alias: 'support' }, { id: 'm-1' }),
+        row(3000.1, 'setAndStartGuardianService', { id: msp, alias: 'support', server: 'https://my.firewalla.com' }, { id: 'm-1' }),
+        row(3000.2, 'enableWebToken', {}, { id: 'm-1' }),
+        row(3070, 'enableWebToken', {}),
+        row(3072, 'resetGuardian', { mspId: msp }),
+      ]);
+      expect(activityOf(acts, 3072)).to.eql([3072]);
+    });
+
+    it('names the WAN latency test change neutrally, turning it off included', () => {
+      const off = activities([
+        row(1000, 'enableFeature', { featureName: 'network_monitor' }),
+        set(1000.6, 'policy', { network_monitor: { state: false, config: { '8.8.8.8': { ping: { sampleCount: 600, sampleInterval: 900, profile_id: '0' } } } } }, { diff: ['network_monitor'] }),
+      ]);
+      expect(off).to.eql([{ ts: [1000, 1000.6], name: 'wan-latency-test-set' }]);
+      const on = activities([
+        row(990, 'sampleOnce', { target: '1.1.1.1', save_result: false }),
+        row(1000, 'enableFeature', { featureName: 'network_monitor' }),
+        set(1002, 'policy', { network_monitor: { state: true, config: { '1.1.1.1': {} } } }, { diff: ['network_monitor'] }),
+      ]);
+      expect(on).to.eql([{ ts: [990, 1000, 1002], name: 'wan-latency-test-set' }]);
+    });
+
+    it('names a plain VPN Client profile connect a connect, not a device turn-on', () => {
+      const multi = { vpnClient: { multiClients: [{ state: true, type: 'wireguard', wireguard: { profileId: 'wg_home' } }] } };
+      const page = activities([
+        row(2000, 'startVpnClient', { profileId: 'wg_home', type: 'wireguard' }),
+        set(2002, 'policy', multi, { origin: { vpnClient: { multiClients: [] } }, diff: ['vpnClient'] }),
+      ]);
+      expect(page).to.eql([{ ts: [2000, 2002], name: 'vpn-client-multi-connect' }]);
+      // the device shortcut still groups all three rows as a device turn-on
+      const shortcut = activities([
+        row(2000, 'startVpnClient', { profileId: 'wg_home', type: 'wireguard' }),
+        set(2001, 'policy', { vpnClient: { state: true, profileId: 'wg_home' } }, { target: 'AA:BB:CC:00:00:01', origin: { vpnClient: { state: false } }, diff: ['vpnClient'] }),
+        set(2002, 'policy', multi, { origin: { vpnClient: { multiClients: [] } }, diff: ['vpnClient'] }),
+      ]);
+      expect(shortcut).to.eql([{ ts: [2000, 2001, 2002], name: 'device-vpn-client-turn-on' }]);
+    });
+
+    it('names only a Network Control write a network save', () => {
+      const net = 'network:9f2c1a7e-1111-4c2b-9a51-000000000001';
+      // DNS Booster and Ad Block Apply To with a network ticked
+      for (const [key, value] of [['dnsmasq', { dnsCaching: true }], ['adblock', true]]) {
+        const acts = activities([
+          set(1000.01, 'policy', { [key]: value }, { id: 'b1', target: net, diff: [key] }),
+          set(1000.02, 'policy', { [key]: value }, { id: 'b1', target: 'AA:AA:AA:AA:AA:01', diff: [key] }),
+          set(1000.03, 'policy', { [key]: value }, { id: 'b1', target: 'tag:12', diff: [key] }),
+        ]);
+        expect(nameOf(acts, 1000.01), key).to.not.equal('network-save-batch');
+      }
+      // a network save that changes Network Control rows
+      const save = activities([
+        set(1000.01, 'policy', { hostTTL: 86400 }, { id: 's1', target: net, diff: ['hostTTL'] }),
+        set(1000.02, 'policy', { monitor: false }, { id: 's1', target: net, diff: ['monitor'] }),
+        row(1000.03, 'exception:create', { type: 'ALARM_NEW_DEVICE', 'p.intf.id': '9f2c1a7e-1111-4c2b-9a51-000000000001' }, { id: 's1' }),
+      ]);
+      expect(save).to.eql([{ ts: [1000.01, 1000.02, 1000.03], name: 'network-save-batch' }]);
+    });
+
+    it('names only a quarantine turn-on a New Device Quarantine enable', () => {
+      // Apply To from all networks to some: the box flag goes off, two networks on. A network's Apply To commit
+      // is its whole policy (FWControlNetwork commitData), so it carries acl, which Network Control never writes
+      const network = { adblock: false, family: false, safeSearch: { state: false }, doh: { state: false }, monitor: true, acl: true,
+        device_service_scan: false, newDeviceTag: { state: true, tag: 7 }, bypass_prevention: false };
+      const applyTo = activities([
+        set(1000, 'policy', { monitor: true, newDeviceTag: { state: false, tag: 7 }, ipAllocation: { dhcpIgnore: false } }, { id: 'B1', diff: ['newDeviceTag'] }),
+        set(1000.2, 'policy', network, { id: 'B1', target: 'network:aaaa-1111', diff: ['newDeviceTag'] }),
+        set(1000.3, 'policy', network, { id: 'B1', target: 'network:bbbb-2222', diff: ['newDeviceTag'] }),
+      ]);
+      expect(nameOf(applyTo, 1000)).to.not.equal('ndq-enable-batch');
+      expect(nameOf(applyTo, 1000)).to.not.equal('network-save-batch');
+      const enable = activities([
+        row(2000, 'policy:create', { type: 'intranet', direction: 'bidirection', tag: ['tag:7'], action: 'block' }, { id: 'E1' }),
+        row(2000.1, 'policy:create', { type: 'mac', target: 'TAG', direction: 'bidirection', tag: ['tag:7'], action: 'block' }, { id: 'E1' }),
+        set(2000.2, 'policy', { newDeviceTag: { state: true, tag: '7' } }, { id: 'E1', diff: ['newDeviceTag'] }),
+      ]);
+      expect(enable).to.eql([{ ts: [2000, 2000.1, 2000.2], name: 'ndq-enable-batch' }]);
+    });
+
+    it('names only a family protect change Content Filtering', () => {
+      // setup wizard on a box without directional Smart Queue
+      const wizard = activities([
+        set(1000.01, 'policy', { app: { bandwidth: { upload: 40, download: 300 } } }, { id: 'W', diff: ['app'] }),
+        set(1000.02, 'dataPlan', { date: 1, total: 1000000000000 }, { id: 'W' }),
+        row(1000.03, 'enableFeature', { featureName: 'data_plan' }, { id: 'W' }),
+        row(1000.04, 'enableFeature', { featureName: 'cyber_security.autoBlock' }, { id: 'W' }),
+        row(1000.05, 'policy:create', { target: 'default_c', type: 'category', expire: '', cronTime: '' }, { id: 'W' }),
+        set(1000.06, 'policy', { dns_proxy: { default: ['x'] } }, { id: 'W', diff: ['dns_proxy'] }),
+        row(1000.07, 'enableFeature', { featureName: 'adblock' }, { id: 'W' }),
+        set(1000.08, 'policy', { adblock: true, adblock_ext: { fastmode: true, userconfig: { ads: 'on' } } }, { id: 'W', diff: ['adblock'] }),
+      ]);
+      expect(nameOf(wizard, 1000.01)).to.not.equal('content-filtering-set');
+      // speed save on a box with legacy Smart Queue
+      const speeds = activities([
+        set(2000.01, 'policy', { app: { bandwidth: { upload: 40, download: 300 } } }, { id: 'Q', diff: ['app'] }),
+        row(2000.02, 'policy:delete', { policyID: '12' }, { id: 'Q', origin: { pid: '12', type: 'mac', action: 'qos', priority: 4 } }),
+        set(2000.03, 'policy', { qos: { state: true, qdisc: 'fq_codel', mode: 'static', upload: true, download: true } }, { id: 'Q' }),
+      ]);
+      expect(nameOf(speeds, 2000.01)).to.not.equal('content-filtering-set');
+      // reset of native AP isolation
+      const ap = activities([
+        set(3000.01, 'policy', { isolation: { internal: false, external: false } }, { id: 'A', target: 'AA:AA:AA:AA:AA:01', diff: ['isolation'] }),
+        set(3000.02, 'policy', { isolation: { internal: false, external: false } }, { id: 'A', target: 'tag:12', diff: ['isolation'] }),
+        row(3000.03, 'policy:delete', { policyID: '77' }, { id: 'A', origin: { pid: '77', purpose: 'ap_allow', action: 'allow', type: 'mac', target: 'AA:AA:AA:AA:AA:02', scope: ['AA:AA:AA:AA:AA:01'] } }),
+        row(3000.04, 'policy:delete', { policyID: '78' }, { id: 'A', origin: { pid: '78', purpose: 'ap_allow', action: 'allow', type: 'mac', target: 'AA:AA:AA:AA:AA:03', scope: ['AA:AA:AA:AA:AA:01'] } }),
+        set(3000.05, 'policy', { app: { ap: { enable: false } } }, { id: 'A', diff: ['app'] }),
+      ]);
+      expect(nameOf(ap, 3000.05)).to.not.equal('content-filtering-set');
+      // native mode, one category added: the family rules and the user's own rule for that category
+      const cf = activities([
+        set(4000.01, 'policy', { app: { family: { state: true, mode: 'native', setting: { porn: true, gamble: true } } } }, { id: 'F', diff: ['app'] }),
+        row(4000.02, 'disableFeature', { featureName: 'family_protect' }, { id: 'F' }),
+        row(4000.03, 'policy:delete', { policyID: '30' }, { id: 'F', origin: { pid: '30', type: 'category', action: 'block', target: 'porn', purpose: 'family' } }),
+        row(4000.04, 'policy:delete', { policyID: '31' }, { id: 'F', origin: { pid: '31', type: 'category', action: 'block', target: 'gamble' } }),
+        row(4000.05, 'policy:create', { type: 'category', action: 'block', direction: 'bidirection', target: 'porn', purpose: 'family', dnsmasq_only: true }, { id: 'F' }),
+        row(4000.06, 'policy:create', { type: 'category', action: 'block', direction: 'bidirection', target: 'gamble', purpose: 'family', dnsmasq_only: true }, { id: 'F' }),
+      ]);
+      expect(cf).to.eql([{ ts: [4000.01, 4000.02, 4000.03, 4000.04, 4000.05, 4000.06], name: 'content-filtering-set' }]);
+    });
+
+    it('keeps a phone delete out of a web sign-out unless it follows the server stop', () => {
+      const eid = { eid: 'eid-old-phone' };
+      const cases = [
+        [row(1000, 'enableWebToken', {}), row(1025, 'group:eid:delete', eid)], // remote support, then a phone delete
+        [row(1000, 'group:eid:delete', eid), row(1040, 'enableWebToken', {}), row(1041, 'setAndStartGuardianService', { server: 'https://my.firewalla.com', region: 'us' })],
+        [row(1000, 'group:eid:delete', eid), row(1030, 'enableWebToken', {})],
+        [set(1000.001, 'guardian.business', { id: 'msp-1', name: 'Firewalla Support', alias: 'support' }, { id: 'b1' }),
+          row(1000.002, 'setAndStartGuardianService', { id: 'msp-1', alias: 'support', server: 'https://support.firewalla.net' }, { id: 'b1' }),
+          row(1000.003, 'enableWebToken', {}, { id: 'b1' }), row(1040, 'group:eid:delete', eid)],
+      ];
+      for (const rows of cases) {
+        const acts = activities(rows);
+        const del = rows.find(r => r.action.item === 'group:eid:delete').ts;
+        expect(acts.map(a => a.name), JSON.stringify(rows.map(r => r.action.item))).to.not.include('revoke-web-access');
+        expect(_.intersection(activityOf(acts, del), rows.filter(r => r.action.item === 'enableWebToken').map(r => r.ts))).to.eql([]);
+      }
+      // Settings -> sign out of web access: enableWebToken, the cloud remove, the server stop, the member delete
+      const revoke = activities([row(2000, 'enableWebToken', {}), row(2001.5, 'stopGuardianSocketioServer', {}), row(2002, 'group:eid:delete', { eid: 'eid-web' })]);
+      expect(revoke).to.eql([{ ts: [2001.5, 2002], name: 'revoke-web-access' }]);
+    });
+
+    it('keeps an Ad Block change out of a Bypass Prevention member add or remove', () => {
+      const mac = 'AA:BB:CC:00:00:01';
+      const device = (bypass, adblock) => ({ adblock, family: false, monitor: true, acl: true, safeSearch: { state: false }, doh: { state: false }, device_service_scan: false, bypass_prevention: bypass, tags: [] });
+      const setting = { app: { bypass_prevention: { state: true, setting: { vpn: true, doh: true, apple_privacy_relay: true } } } };
+      const add = activities([
+        set(100, 'policy', device(false, true), { target: mac, diff: ['adblock'] }),
+        set(107, 'policy', device(true, true), { target: mac, diff: ['bypass_prevention'] }),
+        set(111, 'policy', setting, { id: 'r3', diff: [] }),
+        row(111.2, 'policy:create', { type: 'category', action: 'block', direction: 'bidirection', target: 'vpn', purpose: 'family', dnsmasq_only: true, scope: [mac] }, { id: 'r3' }),
+        row(111.4, 'policy:create', { type: 'category', action: 'block', direction: 'bidirection', target: 'doh', purpose: 'family', dnsmasq_only: true, scope: [mac] }, { id: 'r3' }),
+        row(111.6, 'enableFeature', { featureName: 'bypass_prevention' }, { id: 'r3' }),
+      ]);
+      expect(activityOf(add, 111.2)).to.include(107).and.not.include(100);
+      const remove = activities([
+        set(700, 'policy', device(true, false), { target: mac, diff: ['adblock'] }),
+        set(708, 'policy', device(false, false), { target: mac, diff: ['bypass_prevention'] }),
+        set(712, 'policy', setting, { id: 'q3', diff: [] }),
+        row(712.2, 'policy:delete', { policyID: '88' }, { id: 'q3', origin: { pid: '88', type: 'category', action: 'block', target: 'vpn', purpose: 'family', scope: [mac] } }),
+        row(712.5, 'enableFeature', { featureName: 'bypass_prevention' }, { id: 'q3' }),
+      ]);
+      expect(activityOf(remove, 712.2)).to.include(708).and.not.include(700);
+    });
+
+    it('names only a strict list write an Active Protect strict turn-on', () => {
+      const turnOn = (t0, list) => activities([
+        row(t0, 'enableFeature', { featureName: 'cyber_security.autoBlock' }),
+        row(t0 + 0.5, 'policy:create', { target: 'default_c', type: 'category', expire: '', cronTime: '' }),
+        row(t0 + 1, 'enableFeature', { featureName: 'dns_proxy' }),
+        set(t0 + 9, 'policy', { dns_proxy: { [list]: ['x'] } }, { diff: ['dns_proxy'] }),
+      ]);
+      expect(nameOf(turnOn(1000, 'default'), 1009)).to.not.equal('active-protect-strict');
+      expect(nameOf(turnOn(2000, 'strict'), 2009)).to.equal('active-protect-strict');
+    });
+
+    it('keeps a Smart Queue app rule pause out of the app rule created before it', () => {
+      const half = (dir, more = {}) => Object.assign({ type: 'category', target: 'cc_12', app_name: 'qos_zoom', app_uid: 'zoom', action: 'qos', trafficDirection: dir, rateLimit: '5Mbit' }, more);
+      const origin = pid => ({ origin: { pid, action: 'qos', disabled: 0, app_name: 'qos_zoom', type: 'category' } });
+      const elements = (ts, id) => row(ts, 'updateIncludedElements', { category: 'cc_12', elements: ['zoom.us'] }, { id });
+      const create = [
+        row(1000, 'createOrUpdateCustomizedCategory', { obj: { type: 'net', name: 'qos_zoom_3f2a', app: 'qos_zoom' } }, { id: 'C0', action: { objectId: { category: 'cc_12' } } }),
+        elements(1000.2, 'C1'),
+        row(1000.3, 'policy:create', half('download'), { id: 'C1', action: { objectId: { pid: '80' } } }),
+        elements(1000.4, 'C1'),
+        row(1000.5, 'policy:create', half('upload'), { id: 'C1', action: { objectId: { pid: '81' } } }),
+      ];
+      const pause = [
+        row(1030, 'policy:delete', { policyID: '81' }, Object.assign({ id: 'P' }, origin('81'))),
+        elements(1030.1, 'P'),
+        row(1030.2, 'policy:create', half('upload', { pid: '81', disabled: true }), { id: 'P' }),
+        row(1030.3, 'policy:delete', { policyID: '80' }, Object.assign({ id: 'P' }, origin('80'))),
+        elements(1030.4, 'P'),
+        row(1030.5, 'policy:create', half('download', { pid: '80', disabled: true }), { id: 'P' }),
+      ];
+      const both = activities(create.concat(pause));
+      expect(nameOf(both, 1000)).to.equal('app-rule-create-legacy-target-list');
+      expect(activityOf(both, 1000)).to.not.include.members([1030, 1030.2, 1030.3, 1030.5]);
+      expect(nameOf(both, 1030.2)).to.equal('qos-rule-pause');
+      expect(nameOf(both, 1030.5)).to.equal('qos-rule-pause');
+      // the pause alone, halves deleted first
+      const alone = activities([
+        row(1030, 'policy:delete', { policyID: '80' }, Object.assign({ id: 'P' }, origin('80'))),
+        row(1030.1, 'policy:delete', { policyID: '81' }, Object.assign({ id: 'P' }, origin('81'))),
+        elements(1030.2, 'P'),
+        row(1030.3, 'policy:create', half('download', { pid: '80', disabled: true }), { id: 'P' }),
+        elements(1030.4, 'P'),
+        row(1030.5, 'policy:create', half('upload', { pid: '81', disabled: true }), { id: 'P' }),
+      ]);
+      expect(alone).to.eql([{ ts: [1030, 1030.3], name: 'qos-rule-pause' }, { ts: [1030.1, 1030.5], name: 'qos-rule-pause' }]);
+    });
+
+    it('joins only a pause sent right before a shortcut block to it', () => {
+      const allow = (ts, disabled) => row(ts, 'policy:update', { pid: '41', type: 'category', target: 'games', action: 'allow', scope: ['AA:BB:CC:00:00:0A'], disabled, dnsmasq_only: true });
+      const block = ts => row(ts, 'policy:create', { type: 'category', target: 'games', action: 'block', scope: ['AA:BB:CC:00:00:0B'], disabled: 0, dnsmasq_only: true });
+      expect(activities([allow(300, 0), block(322)])).to.eql([]); // a resume, then a block for another device
+      expect(activities([allow(400, 1), block(401.2)])).to.eql([{ ts: [400, 401.2], name: 'shortcut-block-pauses-allow-rules' }]);
+    });
+
+    it('joins only a rename right before a group create of the same name to it', () => {
+      const cases = [
+        [row(1000, 'tag:create', { name: 'Kids' }, { action: { objectId: { uid: '12' } } }),
+          set(1030, 'tag', { name: 'Children' }, { target: '12', origin: { uid: '12', name: 'Kids', type: 'group' } })],
+        [set(1000, 'tag', { name: 'Teens' }, { target: '7', origin: { uid: '7', name: 'Kids', type: 'group' } }),
+          row(1040, 'tag:create', { name: 'Kids' }, { action: { objectId: { uid: '13' } } })],
+        [row(1000, 'tag:create', { name: 'Alex', obj: { type: 'user' } }, { action: { objectId: { uid: '20', affiliatedUid: '21' } } }),
+          set(1025, 'tag', { name: 'Alexander' }, { target: '20', origin: { uid: '20', name: 'Alex', type: 'user' } })],
+      ];
+      for (const rows of cases) expect(activities(rows)).to.eql([]);
+      // a user's hidden group holds the name: it is renamed to a random UUID, then the group is created
+      const clash = activities([
+        set(2000, 'tag', { name: '5B0E1D2C-0000-4000-8000-000000000001' }, { target: '9', origin: { uid: '9', name: 'Kids', type: 'group' } }),
+        row(2000.4, 'tag:create', { name: 'Kids' }, { action: { objectId: { uid: '14' } } }),
+      ]);
+      expect(clash).to.eql([{ ts: [2000, 2000.4], name: 'group-create-rename-clash' }]);
+    });
+
+    it('joins only a quarantine turn-off right before a group delete to it', () => {
+      const off = ts => row(ts, 'disableFeature', { featureName: 'new_device_tag' });
+      expect(activities([off(200), row(222, 'tag:remove', { name: 'Kids' })])).to.eql([]);
+      expect(activities([off(300), row(300.4, 'tag:remove', { name: 'Quarantine' })])).to.eql([{ ts: [300, 300.4], name: 'delete-group-quarantine' }]);
+    });
+
+    it('keeps a WireGuard client add out of the legacy server turn-on', () => {
+      const server = (ts) => set(ts, 'policy', { wireguard: { enabled: true, listenPort: 51820, subnet: '10.11.12.1/24' } }, { diff: ['wireguard'] });
+      const peers = ts => row(ts, 'wireguard.setPeers', { peerConfig: [{ name: 'iPhone', publicKey: 'k', allowedIPs: ['10.11.12.2/32'] }] });
+      const onThenAdd = activities([server(600), row(600.5, 'enableFeature', { featureName: 'wireguard' }), peers(618)]);
+      expect(onThenAdd).to.eql([{ ts: [600, 600.5], name: 'legacy-wireguard-server' }]);
+      // reset or subnet change: the server write, then the peers again
+      expect(activities([server(700), peers(700.6)])).to.eql([{ ts: [700, 700.6], name: 'legacy-wireguard-server' }]);
+    });
+
+    it('names a Region Blocking sync after another app setting no TLD switch', () => {
+      const tld = (ts, target) => row(ts, 'policy:create', { type: 'dns', target, action: 'block', purpose: 'region_blocking', dnsmasq_only: true }, { id: `T${Math.floor(ts)}` });
+      const app = ts => set(ts, 'policy', { app: { askai: { enable: true }, region_blocking_tld: { state: true } } }, { diff: ['app'] });
+      expect(nameOf(activities([app(1000), tld(1030, 'ru'), tld(1030.1, 'by')]), 1000)).to.not.equal('region-tld-switch');
+      expect(nameOf(activities([app(2000), tld(2000.6, 'ru'), tld(2000.7, 'by')]), 2000)).to.equal('region-tld-switch');
+    });
+
+    it('keeps an Ingress Firewall turned off and on again out of a rule edit into it', () => {
+      const firewall = ts => row(ts, 'policy:create', { type: 'mac', target: 'TAG', direction: 'inbound' });
+      const off = row(400, 'policy:delete', { policyID: '7' }, { origin: { pid: '7', type: 'mac', target: 'TAG', direction: 'inbound', action: 'block' } });
+      expect(activities([off, firewall(404)])).to.eql([]);
+      // a rule edited into the all devices inbound block while the firewall is paused
+      const edited = row(500, 'policy:delete', { policyID: '12' }, { origin: { pid: '12', type: 'ip', target: '203.0.113.9', direction: 'inbound', action: 'block' } });
+      const resume = row(502.2, 'policy:update', { pid: '3', type: 'mac', target: 'TAG', direction: 'inbound', action: 'block', disabled: 0 });
+      expect(activities([edited, resume])).to.eql([{ ts: [500, 502.2], name: 'rule-to-ingress-firewall' }]);
+    });
+  });
+
   describe('custom rules', () => {
     const linkRule = { id: 'link', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], link: [{ anchor: 'action.value.k', follower: 'target:after(x:)' }], windowSec: 10 };
 
