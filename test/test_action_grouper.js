@@ -335,6 +335,52 @@ describe('ActionGrouper', () => {
       expect(after.action.group).to.eql({ anchor: 130, rule: 'activity:import' });
     });
 
+    it('a replayed end under another op still closes its activity', () => {
+      const g = new ActionGrouper();
+      const begin = opRow(100, 'activity:begin', { id: 'A', name: 'activity:import' }, { activityId: 'flow', kind: 'import' });
+      const end = opRow(110, 'activity:end', { id: 'B', name: 'activity:import' }, { activityId: 'flow' });
+      end.action.group = { anchor: 100, rule: 'activity:import' };
+      g.load([begin, end]);
+      const later = row(120, 'f', { k: 9 });
+      g.group(later);
+      expect(later.action).to.not.have.property('group');
+    });
+
+    // saved links the current grouper would not make (a rule while op grouping was off, a cut window) lead
+    // to rows of other actions: no new row may link to such a row
+    it('replay reuses no row whose saved group the grouper would not make again', () => {
+      const g = new ActionGrouper();
+      const a = row(100, 'a', { k: 1 });
+      const ruled = opRow(101, 'policy:update', { id: 'B', name: 'qos-rule-edit' });
+      ruled.action.group = { anchor: 100, rule: 'legacy-rule' };
+      const collector = opRow(200, 'policy:update', { id: 'C', name: 'dmz-save' });
+      collector.action.group = { anchor: 200, rule: 'dmz-save', followers: [{ ts: 150, rule: 'pre' }] };
+      g.load([a, ruled, collector]);
+      const b2 = opRow(102, 'policy:update', { id: 'B', name: 'qos-rule-edit' });
+      const c2 = opRow(201, 'policy:update', { id: 'C', name: 'dmz-save' });
+      [b2, c2].forEach(r => g.group(r));
+      expect(b2.action.group).to.eql({ anchor: 102, rule: 'qos-rule-edit' });
+      expect(c2.action.group).to.eql({ anchor: 201, rule: 'dmz-save' });
+    });
+
+    it('a replayed untagged row linked to a named op row is no rule anchor', () => {
+      const g = new ActionGrouper();
+      const named = opRow(100, 'x', { id: 'N', name: 'dmz-save' });
+      named.action.group = { anchor: 100, rule: 'dmz-save' };
+      const linked = row(101, 'a', { k: 1 });
+      linked.action.group = { anchor: 100, rule: 'pf' };
+      g.load([named, linked]);
+      const later = row(102, 'f', { k: 1 });
+      g.group(later);
+      expect(later.action).to.not.have.property('group');
+    });
+
+    it('keeps at most a bounded number of open ops per phone', () => {
+      const g = new ActionGrouper();
+      for (let i = 0; i < 300; i++) g.group(opRow(100 + i / 100, 'policy:update', { id: `burst-${i}`, name: 'dmz-save' }));
+      expect(g.phone('phone-a').ops.size).to.be.at.most(64);
+    });
+
     it('rules never join an unnamed op row with a named op row, either way', () => {
       const g = new ActionGrouper();
       const rows = [opRow(100, 'a', { id: 'n1', name: 'x' }, { k: 1 }), opRow(101, 'f', { id: 'u5' }, { k: 1 }),
@@ -456,7 +502,10 @@ describe('ActionGrouper', () => {
 
     it('load rebuilds an open op group', () => {
       const g = new ActionGrouper();
-      g.load([opRow(100, 'p', { id: 'o12', name: 'x' })]);
+      // as the box saved it, with its group
+      const saved = opRow(100, 'p', { id: 'o12', name: 'x' });
+      saved.action.group = { anchor: 100, rule: 'x' };
+      g.load([saved]);
       const r = opRow(110, 'p', { id: 'o12', name: 'x' });
       g.group(r);
       expect(r.action.group).to.eql({ anchor: 100, rule: 'x' });
