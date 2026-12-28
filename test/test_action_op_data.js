@@ -106,4 +106,34 @@ describe('ActionOpData.sanitize', () => {
       expect(ActionOpData.forLog(plain)).to.equal(plain);
     }
   });
+
+  // a batch carries an op per child, and its reply echoes each child
+  const child = (op) => ({ mtype: 'set', data: { item: 'host', value: {}, op } });
+  const full = { id, name, v: 1, data };
+  const bare = { id, name, v: 1 };
+
+  it('takes op data off the children of a batch, leaving the input', () => {
+    const plain = child({ id, name });
+    const msg = { id: 'm1', data: { item: 'batchAction', value: [child(full), plain] } };
+    const out = ActionOpData.forLog(msg);
+    expect(out.data).to.eql({ item: 'batchAction', value: [child(bare), plain] });
+    expect(out.data.value[1]).to.equal(plain);
+    expect(ActionOpData.forTrace(msg.data)).to.eql(out.data);
+    expect(ActionOpData.forLog({ obj: msg })).to.eql({ obj: out });
+    expect(msg.data.value[0].data.op).to.eql(full);
+  });
+
+  it('takes op data off the children a batch reply echoes, leaving the input', () => {
+    const reply = { code: 200, data: [{ msg: child(full), result: { code: 200 } }] };
+    expect(ActionOpData.forLog(reply)).to.eql({ code: 200, data: [{ msg: child(bare), result: { code: 200 } }] });
+    expect(reply.data[0].msg.data.op).to.eql(full);
+  });
+
+  it('gives a log line a batch or a reply without op data as it is', () => {
+    const msg = { data: { item: 'batchAction', value: [child({ id, name }), null] } };
+    const reply = { data: [{ msg: child(bare) }, 's'] };
+    for (const plain of [msg, reply, { data: [1, 2] }, { data: { value: 'x' } }, { data: null }]) {
+      expect(ActionOpData.forLog(plain)).to.equal(plain);
+    }
+  });
 });

@@ -4750,7 +4750,7 @@ class netBot extends ControllerBot {
         result = await this.msgHandlerAsync(gid, copyRawmsg);
       } catch (err) {
         error = err;
-        log.info(`batch handler error`, obj, err);
+        log.info(`batch handler error`, ActionOpData.forLog(obj), err);
       }
       results.push({
         msg: obj,
