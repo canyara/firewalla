@@ -53,6 +53,15 @@ describe('ActionGrouper', () => {
     expect(otherPhone.action).to.not.have.property('group'); // another phone
   });
 
+  it('leaves an alarm action sent again after a failure as a row of its own', () => {
+    const g = new ActionGrouper();
+    const failed = row(100, 'alarm:block', { alarmID: '7', info: { target: 'youtube.com' } }, { success: false });
+    const again = row(110, 'alarm:block', { alarmID: '8', info: { target: 'youtube.com' } });
+    [failed, again].forEach(r => g.group(r));
+    expect(failed.action).to.not.have.property('group');
+    expect(again.action).to.not.have.property('group');
+  });
+
   describe('custom rules', () => {
     const linkRule = { id: 'link', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], link: [{ anchor: 'action.value.k', follower: 'target:after(x:)' }], windowSec: 10 };
 
