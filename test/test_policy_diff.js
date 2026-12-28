@@ -47,14 +47,21 @@ describe('policyDifference', () => {
     expect(policyDifference({ doh: { state: false, server: '' } }, { doh: {} }, defaults)).to.eql([]);
   });
 
-  it('compares only the sub-keys the request sent', () => {
-    // the box adds serverNetwork6 and portmapped to vpn itself (PolicyManager vpn())
+  it('leaves out only the vpn fields the box writes back itself', () => {
+    // VpnManager start()/stop() return these and PolicyManager vpn() stores them, a later full write sends fewer
     const vpn = { state: true, serverNetwork: '10.1.1.0', netmask: '255.255.255.0', localPort: 1194, externalPort: 1194, protocol: 'udp' };
     const stored = { vpn: Object.assign({ serverNetwork6: 'fd01::/64', portmapped: false }, vpn) };
     expect(policyDifference({ vpn }, stored, defaults)).to.eql([]);
     expect(policyDifference({ vpn: Object.assign({}, vpn, { state: false }) }, stored, defaults)).to.eql(['vpn']);
-    // nested objects too
-    expect(policyDifference({ app: { family: { state: true } } }, { app: { family: { state: true, mode: 'native' }, ap: {} } }, {})).to.eql([]);
+  });
+
+  it('lists a sub-key the request dropped, a speed test back on the automatic server', () => {
+    const server = { state: true, cron: '49 2 * * *', vendor: 'ookla', serverId: '3633' };
+    const automatic = { state: true, cron: '49 2 * * *' };
+    expect(policyDifference({ internet_speedtest: automatic }, { internet_speedtest: server }, {})).to.eql(['internet_speedtest']);
+    expect(policyDifference({ internet_speedtest: server }, { internet_speedtest: automatic }, {})).to.eql(['internet_speedtest']);
+    // a sub-key sent as false where none is stored is still no change
+    expect(policyDifference({ notify: { state: 1, ALARM_INTEL: false } }, { notify: { state: 1 } }, {})).to.eql([]);
     expect(policyDifference({ app: { family: { state: false } } }, { app: { family: { state: true } } }, {})).to.eql(['app']);
   });
 
