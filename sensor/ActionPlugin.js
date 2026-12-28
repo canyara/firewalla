@@ -168,13 +168,23 @@ class ActionPlugin extends Sensor {
     return { count: entries.length, actions: entries, nextTs, opCollapsed: true };
   }
 
-  // the rows of one op, oldest first. The App sends the entry's firstTs and lastTs as ts and ets, the read goes
-  // spanSec beyond them, never the whole history
+  // the rows of one op, oldest first, never the whole history. The App sends the entry's firstTs and lastTs as ts
+  // and ets: exactly that range is read, so rows before the op cannot use up the limit. Given less, the read goes
+  // spanSec beyond what it has
   async getOpRows(opid, options, now, keep) {
-    const span = this.opSpanSec();
-    const hi = Number.isFinite(Number(options.ets)) && Number(options.ets) > 0 ? Number(options.ets) : now;
-    const lo = Number.isFinite(Number(options.ts)) && Number(options.ts) > 0 ? Math.min(Number(options.ts), hi) : hi;
-    const results = await rclient.zrangebyscoreAsync(key, lo - span, hi + span, "LIMIT", 0, MAX_OPID_ROWS) || [];
+    const given = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
+    let min, max;
+    if (given(options.ts) && given(options.ets)) {
+      min = Math.min(Number(options.ts), Number(options.ets));
+      max = Math.max(Number(options.ts), Number(options.ets));
+    } else {
+      const span = this.opSpanSec();
+      const hi = given(options.ets) ? Number(options.ets) : now;
+      const lo = given(options.ts) ? Math.min(Number(options.ts), hi) : hi;
+      min = lo - span;
+      max = hi + span;
+    }
+    const results = await rclient.zrangebyscoreAsync(key, min, max, "LIMIT", 0, MAX_OPID_ROWS) || [];
     const actions = results.filter(str => str.includes(JSON.stringify(opid))).map(str => this.stringToJSON(str)).filter(x => !!x)
       .filter(r => _.get(r, 'action.op.id') === opid).filter(keep);
     return { count: actions.length, actions, nextTs: null };

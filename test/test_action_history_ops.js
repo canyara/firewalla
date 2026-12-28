@@ -288,12 +288,35 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
     expect(res.actions[1].success).to.equal(false);
     expect(res.count).to.equal(3);
     expect(res).to.not.have.property('opCollapsed');
-    // one read, around the op's own rows
+    // one read, of the op's own time range
     expect(fake.calls.length).to.equal(1);
     const [cmd, , min, max] = fake.calls[0];
     expect(cmd).to.equal('zrangebyscore');
-    expect(Number(min)).to.equal(T - 100 - span);
-    expect(Number(max)).to.equal(T - 20 + span);
+    expect(Number(min)).to.equal(T - 100);
+    expect(Number(max)).to.equal(T - 20);
+    expect(span).to.be.above(0);
+  });
+
+  it('opid with ts and ets finds the op behind a busy window', async () => {
+    const plugin = new ActionPlugin({});
+    // 6000 other rows in the 40 minutes before the op, more than one read takes
+    const busy = _.range(6000).map(i => row(Math.round((T - 2400 + i * 0.4) * 1000) / 1000, i % 2 ? op2() : null));
+    const own = [row(T + 1, op1({ data: { device } })), row(T + 5, op1()), row(T + 9, op1())];
+    use(busy.concat(own));
+    const res = await plugin.getActionHistory({ opid: 'op-1', ts: T + 1, ets: T + 9 });
+    expect(res.actions.map(r => r.ts)).to.eql([T + 1, T + 5, T + 9]);
+  });
+
+  it('opid without ts and ets reads spanSec around now', async () => {
+    const plugin = new ActionPlugin({});
+    const span = ActionHistoryOps.spanSec(new ActionGrouper());
+    const now = Math.round(Date.now()) / 1000;
+    const fake = use([row(now - span - 100, op1()), row(now - 300, op1()), row(now - 200, op1()), row(now - 100, op2())]);
+    const res = await plugin.getActionHistory({ opid: 'op-1' });
+    expect(res.actions.map(r => r.ts)).to.eql([now - 300, now - 200]);
+    const [, , min, max] = fake.calls[0];
+    expect(Number(max) - Number(min)).to.be.closeTo(2 * span, 1);
+    expect(Number(min)).to.be.closeTo(now - span, 1);
   });
 
   it('a query without op is unchanged', async () => {
