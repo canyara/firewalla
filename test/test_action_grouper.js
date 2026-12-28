@@ -439,6 +439,109 @@ describe('ActionGrouper', () => {
       expect(activities([server(700), peers(700.6)])).to.eql([{ ts: [700, 700.6], name: 'legacy-wireguard-server' }]);
     });
 
+    // single values compare as strings: `ne: 0` lets false through, so a removal looked like a save
+    it('keeps a port forward removal sent as false out of the save and edit rules', () => {
+      const pf = (ts, fwd, id) => set(ts, 'policy', { portforward: fwd }, { id, diff: ['portforward'] });
+      const fwd = (dport, extra = {}) => Object.assign({ dport, toPort: dport, protocol: 'tcp', toMac: 'AA:BB:CC:00:00:09' }, extra);
+      // two removals in one batch: no forward saved, no edit
+      const twoOff = activities([pf(1000, fwd('80', { state: false }), 'b1'), pf(1000.2, fwd('81', { state: false }), 'b1')]);
+      expect(nameOf(twoOff, 1000)).to.not.equal('port-forward-edit');
+      // a removal and a rule update in one batch: no create or edit
+      const offUpdate = activities([pf(1100, fwd('82', { state: false }), 'b2'), row(1100.3, 'policy:update', { pid: '5', purpose: 'port_forwarding' }, { id: 'b2' })]);
+      expect(nameOf(offUpdate, 1100)).to.not.equal('port-forward-save');
+      // a forward to a new virtual IP, removed 20 s later: the removal is no part of the creation
+      const vip = activities([
+        row(1200, 'vipProfile:create', { ip: '192.168.1.50', name: 'nas' }, { action: { objectId: { uid: 'vip:7' } } }),
+        pf(1202, fwd('83', { toIP: '192.168.1.50', toGuid: 'vip:7' }), 'b3'),
+        pf(1222, fwd('83', { toIP: '192.168.1.50', toGuid: 'vip:7', state: false }), 'b4'),
+      ]);
+      expect(activityOf(vip, 1222)).to.not.include(1200);
+      // an edit still is one: the old forward off and the new one saved in one batch
+      const edit = activities([pf(1300, fwd('84', { state: false }), 'b5'), pf(1300.2, fwd('85', { state: true }), 'b5')]);
+      expect(nameOf(edit, 1300)).to.equal('port-forward-edit');
+      const fresh = activities([pf(1400, fwd('86'), 'b6'), row(1400.3, 'policy:create', { purpose: 'port_forwarding' }, { id: 'b6' })]);
+      expect(nameOf(fresh, 1400)).to.equal('port-forward-save');
+    });
+
+    it('keeps a disconnect sent as 0 out of a selected VPN profile update', () => {
+      const commit = (ts, state) => set(ts, 'policy', { vpnClient: { state, type: 'openvpn', openvpn: { profileId: 'P' } } }, { diff: ['vpnClient'] });
+      const save = ts => row(ts, 'saveOvpnProfile', { profileId: 'P', type: 'openvpn' });
+      expect(nameOf(activities([save(1000), commit(1003, 0)]), 1003)).to.not.equal('vpn-profile-update-selected');
+      expect(nameOf(activities([save(2000), commit(2003, false)]), 2003)).to.not.equal('vpn-profile-update-selected');
+      expect(nameOf(activities([save(3000), commit(3003, true)]), 3003)).to.equal('vpn-profile-update-selected');
+    });
+
+    it('keeps a Quarantine group write turning DHCP ignore off as 0 out of the quarantine turn-on', () => {
+      const create = row(1000, 'tag:create', { name: 'Quarantine', obj: { type: 'group' } }, { action: { objectId: { uid: '9' } } });
+      const tagWrite = dhcpIgnore => set(1003, 'policy', { ipAllocation: { dhcpIgnore } }, { target: 'tag:9', diff: ['ipAllocation'] });
+      expect(activityOf(activities([create, tagWrite(0)]), 1003)).to.eql([1003]);
+      expect(nameOf(activities([_.cloneDeep(create), tagWrite(true)]), 1003)).to.equal('ndq-enable-create-group');
+    });
+
+    it('names only a reset of an unset DoH or SafeSearch a removed exclusion, not one stored as 1', () => {
+      const reset = (ts, key, before, id) => set(ts, 'policy', { [key]: { state: false } }, { id, target: `AA:BB:CC:00:00:0${id.length}`, origin: { [key]: { state: before } }, diff: [key] });
+      for (const [key, rule] of [['doh', 'device-doh-remove-exclusion'], ['safeSearch', 'device-safesearch-remove-exclusion']]) {
+        const on = activities([reset(1000, key, 1, 'r1'), reset(1000.1, key, 1, 'r1')]);
+        expect(nameOf(on, 1000), key).to.not.equal(rule);
+        const excluded = activities([reset(2000, key, null, 'r2'), reset(2000.1, key, null, 'r2')]);
+        expect(nameOf(excluded, 2000), key).to.equal(rule);
+      }
+      // adblock: top-level null and false are one value in the diff, so only a stored 1 or true can change
+      const adblock = (ts, before) => set(ts, 'policy', { adblock: false }, { id: 'r3', origin: { adblock: before }, diff: ['adblock'] });
+      expect(nameOf(activities([adblock(3000, 1), adblock(3000.1, 1)]), 3000)).to.not.equal('device-adblock-remove-exclusion');
+    });
+
+    it('joins a member commit to a Bypass Prevention add or remove only in that direction', () => {
+      const mac = 'AA:BB:CC:00:00:05';
+      const member = (ts, on) => set(ts, 'policy', { bypass_prevention: on }, { target: mac, diff: ['bypass_prevention'] });
+      const create = ts => row(ts, 'policy:create', { purpose: 'family', target: 'vpn', type: 'category', action: 'block', scope: [mac] });
+      const del = ts => row(ts, 'policy:delete', { policyID: '4' }, { origin: { pid: '4', purpose: 'family', target: 'vpn', type: 'category', action: 'block', scope: [mac] } });
+      expect(activityOf(activities([member(1000, false), create(1004)]), 1000)).to.eql([1000]);
+      expect(nameOf(activities([member(1100, true), create(1104)]), 1100)).to.equal('bypass-prevention-apply-to-add');
+      expect(activityOf(activities([member(1200, true), del(1204)]), 1200)).to.eql([1200]);
+      expect(nameOf(activities([member(1300, false), del(1304)]), 1300)).to.equal('bypass-prevention-apply-to-remove');
+    });
+
+    it('names only a block rule turned on a rule edited into the Ingress Firewall', () => {
+      const edited = ts => row(ts, 'policy:delete', { policyID: '12' }, { origin: { pid: '12', type: 'ip', target: '203.0.113.9', direction: 'inbound', action: 'block' } });
+      const pausedAllow = row(601, 'policy:create', { type: 'mac', target: 'TAG', direction: 'inbound', action: 'allow', disabled: 1 });
+      expect(activities([edited(600), pausedAllow])).to.eql([]);
+      const pausedBlock = row(701, 'policy:update', { pid: '3', type: 'mac', target: 'TAG', direction: 'inbound', action: 'block', disabled: 1 });
+      expect(activities([edited(700), pausedBlock])).to.eql([]);
+    });
+
+    it('keeps an Emergency Access turn-off out of the turn-on before it', () => {
+      const acl = (ts, on) => set(ts, 'policy', { acl: on, aclTimer: { state: true, time: 2000 } }, { diff: ['acl'] });
+      const route = row(1002, 'policy:create', { type: 'mac', action: 'route', purpose: 'captivePortal', target: 'TAG' });
+      const acts = activities([acl(1000, false), route, acl(1010, true)]);
+      expect(nameOf(acts, 1000)).to.equal('emergency-access-on');
+      expect(activityOf(acts, 1000)).to.not.include(1010);
+    });
+
+    it('keeps a device VPN turn-off out of the connect of its profile', () => {
+      const multi = { vpnClient: { multiClients: [{ state: true, type: 'wireguard', wireguard: { profileId: 'wg_home' } }] } };
+      const acts = activities([
+        row(2000, 'startVpnClient', { profileId: 'wg_home', type: 'wireguard' }),
+        set(2002, 'policy', multi, { origin: { vpnClient: { multiClients: [] } }, diff: ['vpnClient'] }),
+        set(2010, 'policy', { vpnClient: { state: false, profileId: 'wg_home' } }, { target: 'AA:BB:CC:00:00:01', origin: { vpnClient: { state: true, profileId: 'wg_home' } }, diff: ['vpnClient'] }),
+      ]);
+      expect(activityOf(acts, 2002)).to.not.include(2010);
+    });
+
+    it('does not name ordinary deletes of one domain on two devices a Device Active Protect delete', () => {
+      const del = (ts, pid, mac, action) => row(ts, 'policy:delete', { policyID: pid }, { origin: { pid, type: 'dns', target: 'example.com', action, scope: [mac] } });
+      const acts = activities([del(1000, '1', 'AA:BB:CC:00:00:01', 'block'), del(1002, '2', 'AA:BB:CC:00:00:02', 'allow')]);
+      expect(nameOf(acts, 1000)).to.not.equal('dap-target-rule-delete-multiple');
+    });
+
+    it('names no VPN profile update after a failed delete of that profile', () => {
+      const acts = activities([
+        row(1000, 'deleteOvpnProfile', { profileId: 'home' }, { success: false }),
+        row(1005, 'saveOvpnProfile', { profileId: 'home', type: 'openvpn' }),
+      ]);
+      expect(nameOf(acts, 1005)).to.not.equal('vpn-client-profile-update');
+    });
+
     it('names a Region Blocking sync after another app setting no TLD switch', () => {
       const tld = (ts, target) => row(ts, 'policy:create', { type: 'dns', target, action: 'block', purpose: 'region_blocking', dnsmasq_only: true }, { id: `T${Math.floor(ts)}` });
       const app = ts => set(ts, 'policy', { app: { askai: { enable: true }, region_blocking_tld: { state: true } } }, { diff: ['app'] });
