@@ -549,6 +549,29 @@ describe('ActionGrouper', () => {
       expect(new ActionGrouper().config().rules).to.eql([]);
     });
 
+    it('skips a matcher of the wrong shape, and still runs the valid rules after it', () => {
+      const f = { action: { item: 'f' } };
+      const bad = [
+        { action: false }, { action: { item: 5 } }, { action: { item: ['f', 5] } }, { action: { mtype: ['cmd'] } },
+        { target: 'x' }, { target: { eq: 5 } }, { target: { prefix: { toString: false } } },
+        { value: true }, { value: { 'action.value.k': true } }, { value: { 'action.value.k': { prefix: { toString: false } } } },
+        { value: { 'action.value.k': { in: 1 } } }, { value: { 'action.value.k': { in: [{}] } } }, { value: { 'action.value.k': { exists: 'yes' } } },
+        { value: { 'action.value.k': { contains: {} } } }, { value: { 'action.value.k': { eq: undefined } } },
+        { diffHas: 5 }, { diffHas: [] }, { diffHas: ['tags', 1] },
+      ];
+      withRules(bad.map((m, i) => ({ id: `bad${i}`, anchor: { action: { item: 'a' } }, followers: [Object.assign({}, f, m)], sameId: true, windowSec: 10 }))
+        .concat([{ id: 'good', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' }, value: { 'action.value.k': { prefix: 'x' } } }], sameId: true, windowSec: 10 }]),
+      { partOnly: [{ action: false }, { value: { 'action.value.k': false } }], automatic: [{ target: { prefix: 1 } }] });
+      const g = new ActionGrouper();
+      expect(g.config().rules.map(r => r.id)).to.eql(['good']);
+      expect(g.config().partOnly).to.eql([]);
+      expect(g.config().automatic).to.eql([]);
+      const rows = [row(100, 'a', {}, { id: 's' }), row(101, 'f', { k: 'xy' }, { id: 's' }), row(102, 'policy:create', {})];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action.group).to.eql({ anchor: 100, rule: 'good' });
+      expect(rows[2].action).to.not.have.property('partOnly');
+    });
+
     it('marks automatic rows and keeps them out of groups', () => {
       withRules([{ id: 'adj', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], adjacent: true, windowSec: 60 }],
         { automatic: [{ action: { item: 'auto' } }] });
@@ -844,6 +867,39 @@ describe('ActionGrouper', () => {
       linked.action.group = { anchor: 100, rule: 'pf' };
       g.load([named, linked]);
       const later = row(102, 'f', { k: 1 });
+      g.group(later);
+      expect(later.action).to.not.have.property('group');
+    });
+
+    // a stale row's saved links reach rows that carry no group of their own: readers still join them through it
+    it('replay reuses no row a stale row\'s saved followers or anchor point at', () => {
+      const g = new ActionGrouper();
+      // saved while op grouping was off: B collected A as a follower, C anchored on D
+      const a = row(100, 'a', { k: 1 });
+      const b = opRow(101, 'x', { id: 'B', name: 'dmz-save' });
+      b.action.group = { followers: [{ ts: 100, rule: 'pre' }] };
+      const d = row(110, 'a', { k: 2 });
+      const c = opRow(111, 'x', { id: 'C', name: 'qos-rule-edit' });
+      c.action.group = { anchor: 110, rule: 'legacy-rule' };
+      g.load([a, b, d, c]);
+      const f1 = row(112, 'f', { k: 1 });
+      const f2 = row(113, 'f', { k: 2 });
+      [f1, f2].forEach(r => g.group(r));
+      expect(f1.action).to.not.have.property('group');
+      expect(f2.action).to.not.have.property('group');
+    });
+
+    it('replay reuses no row in the replayed group of a row a stale row points at', () => {
+      const a = row(100, 'a', { k: 1 });
+      const e = row(101, 'f', { k: 1 }); // replay links it to a again
+      e.action.group = { anchor: 100, rule: 'pf' };
+      const b = opRow(102, 'x', { id: 'B', name: 'dmz-save' });
+      b.action.group = { followers: [{ ts: 100, rule: 'pre' }] };
+      withRules(LINK.concat([{ id: 'pf2', anchor: { action: { item: 'f' } }, followers: [{ action: { item: 'g' } }],
+        link: [{ anchor: 'action.value.k', follower: 'action.value.k' }], windowSec: 60 }]), { activity: { idleSec: 60, maxSec: { default: 600 } } });
+      const g = new ActionGrouper();
+      g.load([a, e, b]);
+      const later = row(103, 'g', { k: 1 });
       g.group(later);
       expect(later.action).to.not.have.property('group');
     });
