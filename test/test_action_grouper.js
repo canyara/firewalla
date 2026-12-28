@@ -287,6 +287,31 @@ describe('ActionGrouper', () => {
       expect(late.action.group).to.eql({ anchor: 2601, rule: 'activity:apAdopt' });
     });
 
+    // a rule id equals an op name, so a saved group named like the op may come from a rule, not the op
+    it('replay never joins two ops a rule grouped while op grouping was off', () => {
+      const g = new ActionGrouper();
+      const first = opRow(100, 'policy:create', { id: 'd1', name: 'dmz-save' });
+      first.action.group = { anchor: 100, rule: 'dmz-save' };
+      const second = opRow(101, 'policy:create', { id: 'd2', name: 'dmz-save' });
+      second.action.group = { anchor: 100, rule: 'dmz-save' };
+      g.load([first, second]);
+      const next = opRow(102, 'policy:update', { id: 'd2', name: 'dmz-save' });
+      g.group(next);
+      expect(next.action.group).to.eql({ anchor: 101, rule: 'dmz-save' });
+    });
+
+    it('a replayed activity end closes its op even when the begin was cut', () => {
+      const g = new ActionGrouper();
+      const member = opRow(110, 'policy:update', { id: 'a1', name: 'activity:import' });
+      member.action.group = { anchor: 100, rule: 'activity:import' };
+      const end = opRow(120, 'activity:end', { id: 'a1', name: 'activity:import' }, { activityId: 'act-2' });
+      end.action.group = { anchor: 100, rule: 'activity:import' };
+      g.load([member, end]);
+      const after = opRow(130, 'policy:update', { id: 'a1', name: 'activity:import' });
+      g.group(after);
+      expect(after.action.group).to.eql({ anchor: 130, rule: 'activity:import' });
+    });
+
     it('rules never join an unnamed op row with a named op row, either way', () => {
       const g = new ActionGrouper();
       const rows = [opRow(100, 'a', { id: 'n1', name: 'x' }, { k: 1 }), opRow(101, 'f', { id: 'u5' }, { k: 1 }),
