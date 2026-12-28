@@ -115,7 +115,8 @@ class ExtensionManager {
 
   async _precedeRecord(msgid, data) {
     await rclient.setAsync(Constants.REDIS_KEY_HISTORY_MSG_PREFIX + msgid, JSON.stringify(data));
-    rclient.expireAsync(Constants.REDIS_KEY_HISTORY_MSG_PREFIX + msgid, 120); // expire in 2 min
+    // a failed expiry is the caller's recording failure, never an unhandled rejection
+    await rclient.expireAsync(Constants.REDIS_KEY_HISTORY_MSG_PREFIX + msgid, 120); // expire in 2 min
   }
 }
 
