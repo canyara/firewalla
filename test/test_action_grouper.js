@@ -40,6 +40,13 @@ describe('ActionGrouper', () => {
     expect(g.config().rules.length).to.equal(shipped.rules.length);
   });
 
+  it('skips nothing in the shipped file', () => {
+    const conf = new ActionGrouper().config();
+    expect(conf.rules.map(r => r.id)).to.eql(shipped.rules.map(r => r.id));
+    expect(conf.automatic.length).to.equal(shipped.automatic.length);
+    expect(conf.partOnly.length).to.equal(shipped.partOnly.length);
+  });
+
   it('joins a device set carrying the new group uid to the group created before it', () => {
     const g = new ActionGrouper();
     const create = row(100, 'tag:create', { name: 'Kids', obj: { type: 'group' } }, { action: { objectId: { uid: '5' } } });
@@ -861,6 +868,39 @@ describe('ActionGrouper', () => {
       g.group(update);
       expect(update.action).to.not.have.property('automatic');
       expect(update.action).to.not.have.property('partOnly');
+    });
+
+    it('skips a rule with sameID', () => {
+      const base = { anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], link: linkRule.link, windowSec: 10 };
+      // label, source and notes describe a rule in the full rules file
+      withRules([Object.assign({ id: 'typo', sameID: true }, base), Object.assign({ id: 'ok', label: 'l', source: 's', notes: 'n' }, base)]);
+      expect(new ActionGrouper().config().rules.map(r => r.id)).to.eql(['ok']);
+    });
+
+    it('skips an automatic entry with action {}', () => {
+      const empty = [{}, { action: {} }, { target: {} }, { value: {} }, { action: { item: 'a' }, target: {} }];
+      withRules(empty.map((m, i) => ({ id: `r${i}`, anchor: { action: { item: 'a' } }, followers: [m], sameId: true, windowSec: 10 }))
+        .concat(empty.map((m, i) => ({ id: `a${i}`, anchor: m, followers: [{ action: { item: 'f' } }], sameId: true, windowSec: 10 }))),
+      { automatic: empty, partOnly: empty });
+      const g = new ActionGrouper();
+      expect(g.config().rules).to.eql([]);
+      expect(g.config().automatic).to.eql([]);
+      expect(g.config().partOnly).to.eql([]);
+      const r = row(100, 'a', {});
+      g.group(r);
+      expect(r.action).to.not.have.property('automatic');
+      expect(r.action).to.not.have.property('partOnly');
+    });
+
+    it('skips a value condition {}', () => {
+      const m = { action: { item: 'a' }, value: { 'action.value.k': {} } };
+      const rule = (id, value) => ({ id, anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' }, value }], sameId: true, windowSec: 10 });
+      // an empty object as an operator's argument is a value to compare with, not an empty condition
+      withRules([rule('empty', m.value), rule('eq', { 'action.value.k': { eq: {} } })], { automatic: [m], partOnly: [m] });
+      const conf = new ActionGrouper().config();
+      expect(conf.rules.map(r => r.id)).to.eql(['eq']);
+      expect(conf.automatic).to.eql([]);
+      expect(conf.partOnly).to.eql([]);
     });
 
     it('keeps the first of two rules with one id, as the rules check rejects the second', () => {
