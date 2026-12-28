@@ -101,7 +101,11 @@ describe('ActionHistoryOps.collapse', () => {
 
 describe('ActionHistoryOps.spanSec', () => {
   it('is the longest activity window', () => {
-    expect(ActionHistoryOps.spanSec(new ActionGrouper())).to.equal(2400);
+    // from the grouper's own table, so a box with its own grouping config passes too
+    const grouper = new ActionGrouper();
+    const table = grouper.config().activity.maxSec;
+    const longest = Math.max(grouper.maxSec('default'), ..._.values(table).filter(v => Number.isFinite(v) && v > 0));
+    expect(ActionHistoryOps.spanSec(grouper)).to.equal(longest);
   });
 });
 
@@ -123,6 +127,22 @@ describe('ActionHistoryOps.page', () => {
     expect(oldest.entries.map(e => [e.action.op.id, e.opCount])).to.eql([['op-1', 2]]);
     expect(oldest.nextTs).to.equal(T - 250); // the next ts, exclusive
     expect(ActionHistoryOps.pageBounds({ lo: T - 1000, hi: T, reverse: true, truncated: false, edge: T - 300 })).to.eql({ low: T - 1000, high: T });
+  });
+
+  it('ops ending on the same ts stay on one page', () => {
+    // two rows on one ts: only rows saved before every record got its own millisecond
+    const tied = [
+      row(T - 400, { id: 'op-3', name: 'rules.rule.created' }),
+      row(T - 300, op1()), row(T - 100, op1()),
+      row(T - 200, op2()), row(T - 100, op2()),
+      row(T - 50, { id: 'op-4', name: 'rules.rule.created' }),
+    ];
+    const newest = ActionHistoryOps.page(tied, { low: -Infinity, high: T, count: 2, reverse: true });
+    expect(newest.entries.map(e => e.action.op.id)).to.eql(['op-4', 'op-2', 'op-1']);
+    expect(newest.nextTs).to.equal(T - 400);
+    const oldest = ActionHistoryOps.page(tied, { low: -Infinity, high: T, count: 2, reverse: false });
+    expect(oldest.entries.map(e => e.action.op.id)).to.eql(['op-3', 'op-1', 'op-2']);
+    expect(oldest.nextTs).to.equal(T - 100);
   });
 
   it('count limits entries, the next page starts at the first one left out', () => {
@@ -237,6 +257,16 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
       }
       const order = seen.map(e => e.lastTs);
       expect(order).to.eql(reverse ? _.sortBy(order).reverse() : _.sortBy(order));
+    }
+  });
+
+  it('margin reads take the page read\'s limit', async () => {
+    const plugin = new ActionPlugin({});
+    for (const [count, limit] of [[10, 200], [100, 400], [1000, 2000]]) for (const reverse of [true, false]) {
+      const fake = use([row(T - 50, op1()), row(T - 10, op2())]);
+      await plugin.getActionHistory({ op: true, reverse, count, ts: T - 1000, ets: T });
+      expect(fake.calls.length).to.equal(3);
+      for (const call of fake.calls) expect(call.slice(call.indexOf('LIMIT'))).to.eql(['LIMIT', 0, limit]);
     }
   });
 

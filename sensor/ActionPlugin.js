@@ -30,7 +30,7 @@ const DEFAULT_RECENT = 24 * 3600; // seconds
 const OP_ROWS_PER_ENTRY = 4;
 const MIN_OP_ROWS = 200;
 const MAX_OP_ROWS = 2000;
-const MAX_MARGIN_ROWS = 5000; // spanSec of rows past each end of a page
+const MAX_OPID_ROWS = 5000; // one op's rows and spanSec around them
 
 
 // action.autoTriggered
@@ -155,10 +155,11 @@ class ActionPlugin extends Sensor {
     const truncated = results.length / 2 >= limit;
     const edge = results.length ? Number(results[results.length - 1]) : null;
     const { low, high } = ActionHistoryOps.pageBounds({ lo, hi, reverse, truncated, edge });
-    // nearest first, so a cap drops the far end; the page read has the row at a cut edge, not the one at lo
+    // nearest first, each no more rows than the page read, so a busy window drops the far end: an op there shows
+    // fewer rows, never another op's. The page read has the row at a cut edge, not the one at lo
     const [above, below] = await Promise.all([
-      rclient.zrangebyscoreAsync(key, `(${high}`, high + span, "LIMIT", 0, MAX_MARGIN_ROWS),
-      low === -Infinity ? [] : rclient.zrevrangebyscoreAsync(key, truncated && reverse ? `(${low}` : low, low - span, "LIMIT", 0, MAX_MARGIN_ROWS),
+      rclient.zrangebyscoreAsync(key, `(${high}`, high + span, "LIMIT", 0, limit),
+      low === -Infinity ? [] : rclient.zrevrangebyscoreAsync(key, truncated && reverse ? `(${low}` : low, low - span, "LIMIT", 0, limit),
     ]);
     // a row with no op in its text has none to show, it is not parsed
     const rows = results.filter((x, i) => i % 2 == 0).concat(above || [], below || []).filter(str => str.includes('"op":'))
@@ -173,7 +174,7 @@ class ActionPlugin extends Sensor {
     const span = this.opSpanSec();
     const hi = Number.isFinite(Number(options.ets)) && Number(options.ets) > 0 ? Number(options.ets) : now;
     const lo = Number.isFinite(Number(options.ts)) && Number(options.ts) > 0 ? Math.min(Number(options.ts), hi) : hi;
-    const results = await rclient.zrangebyscoreAsync(key, lo - span, hi + span, "LIMIT", 0, MAX_MARGIN_ROWS) || [];
+    const results = await rclient.zrangebyscoreAsync(key, lo - span, hi + span, "LIMIT", 0, MAX_OPID_ROWS) || [];
     const actions = results.filter(str => str.includes(JSON.stringify(opid))).map(str => this.stringToJSON(str)).filter(x => !!x)
       .filter(r => _.get(r, 'action.op.id') === opid).filter(keep);
     return { count: actions.length, actions, nextTs: null };
