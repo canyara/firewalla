@@ -816,6 +816,24 @@ describe('ActionGrouper', () => {
       expect(inActivity.action).to.not.have.property('partOnly');
     });
 
+    it('marks the first VPN client init box save partOnly, a box save that changes more keys not', () => {
+      const g = new ActionGrouper();
+      // FWVPNClientViewController / FWVPNClientHelper: vpnClientInited = true, then the whole box policy commit
+      // (FWBox commitData), whose diff holds only the key it changed
+      const box = { monitor: 1, adblock: 0, vpnClientInited: 1, family: 0, vpn: { state: 0 }, vulScan: 0 };
+      const init = row(100, 'policy', box, { action: { mtype: 'set' }, diff: ['vpnClientInited'] });
+      g.group(init);
+      expect(init.action.partOnly).to.equal(true);
+      // every App box save carries vpnClientInited: one that also changes Ad Block is the user's own action
+      const save = row(200, 'policy', Object.assign({}, box, { adblock: 1 }), { action: { mtype: 'set' }, diff: ['adblock', 'vpnClientInited'] });
+      g.group(save);
+      expect(save.action).to.not.have.property('partOnly');
+      // a device save carrying the same key is no box init
+      const device = row(300, 'policy', { vpnClientInited: 1 }, { target: 'AA:BB:CC:DD:EE:01', action: { mtype: 'set' }, diff: ['vpnClientInited'] });
+      g.group(device);
+      expect(device.action).to.not.have.property('partOnly');
+    });
+
     it('drops a saved partOnly when it replays a row', () => {
       withRules([], { partOnly: [{ action: { item: 'step' } }] });
       const g = new ActionGrouper();
