@@ -850,6 +850,19 @@ describe('ActionGrouper', () => {
       expect(new ActionGrouper().config().rules.map(r => r.id)).to.eql(['link']);
     });
 
+    it('skips a matcher with an empty item or mtype, which would match every row', () => {
+      const base = { followers: [{ action: { item: 'f' } }], sameId: true, windowSec: 10 };
+      withRules([{ item: '' }, { item: [] }, { item: ['a', ''] }, { mtype: '' }, { item: 'a', mtype: 'cmd' }]
+        .map((action, i) => Object.assign({ id: `r${i}`, anchor: { action } }, base)),
+      { automatic: [{ action: { item: '' } }, { action: { mtype: '' } }], partOnly: [{ action: { item: [''] } }] });
+      const g = new ActionGrouper();
+      expect(g.config().rules.map(r => r.id)).to.eql(['r4']);
+      const update = row(100, 'policy:update', { policyID: '1' });
+      g.group(update);
+      expect(update.action).to.not.have.property('automatic');
+      expect(update.action).to.not.have.property('partOnly');
+    });
+
     it('keeps the first of two rules with one id, as the rules check rejects the second', () => {
       const other = { id: 'link', anchor: { action: { item: 'b' } }, followers: [{ action: { item: 'f' } }], sameId: true, windowSec: 10 };
       withRules([linkRule, other]);
