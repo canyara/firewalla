@@ -246,11 +246,31 @@ describe('ActionGrouper', () => {
       expect(r.action.group).to.eql({ anchor: 100, rule: 'dmz-save' });
     });
 
-    it('unnamed op stands alone', () => {
+    // the App tags every write it has no name for with an unnamed op, so those rows group as if untagged
+    it('unnamed op rows go through the rules, with rows without an op and with each other', () => {
       const g = new ActionGrouper();
-      const rows = [row(100, 'a', { k: 1 }), opRow(101, 'f', { id: 'o3' }, { k: 1 })];
+      const rows = [row(100, 'a', { k: 1 }), opRow(101, 'f', { id: 'o3' }, { k: 1 }),
+        opRow(200, 'a', { id: 'u1' }, { k: 2 }), opRow(201, 'f', { id: 'u2' }, { k: 2 })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action.group).to.eql({ anchor: 100, rule: 'pf' });
+      expect(rows[3].action.group).to.eql({ anchor: 200, rule: 'pf' });
+    });
+
+    it('an unnamed op row as an anchor collects rule followers that came before it', () => {
+      withRules([{ id: 'pre', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], sameId: true, before: true, windowSec: 60 }]);
+      const g = new ActionGrouper();
+      const rows = [opRow(100, 'f', { id: 'u3' }), opRow(101, 'a', { id: 'u4' })];
+      rows.forEach(r => { r.id = 'same'; g.group(r) });
+      expect(rows[1].action.group).to.eql({ followers: [{ ts: 100, rule: 'pre' }] });
+    });
+
+    it('rules never join an unnamed op row with a named op row, either way', () => {
+      const g = new ActionGrouper();
+      const rows = [opRow(100, 'a', { id: 'n1', name: 'x' }, { k: 1 }), opRow(101, 'f', { id: 'u5' }, { k: 1 }),
+        opRow(200, 'a', { id: 'u6' }, { k: 2 }), opRow(201, 'f', { id: 'n2', name: 'y' }, { k: 2 })];
       rows.forEach(r => g.group(r));
       expect(rows[1].action).to.not.have.property('group');
+      expect(rows[3].action.group).to.eql({ anchor: 201, rule: 'y' });
     });
 
     it('op rows never link with rule rows', () => {
