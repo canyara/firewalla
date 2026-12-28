@@ -297,7 +297,8 @@ describe('ActionGrouper', () => {
       g.load([first, second]);
       const next = opRow(102, 'policy:update', { id: 'd2', name: 'dmz-save' });
       g.group(next);
-      expect(next.action.group).to.eql({ anchor: 101, rule: 'dmz-save' });
+      // a link to 101 would carry 101's saved link to the other op's row at 100
+      expect(next.action.group).to.eql({ anchor: 102, rule: 'dmz-save' });
     });
 
     it('a replayed activity end closes its op even when the begin was cut', () => {
@@ -308,6 +309,28 @@ describe('ActionGrouper', () => {
       end.action.group = { anchor: 100, rule: 'activity:import' };
       g.load([member, end]);
       const after = opRow(130, 'policy:update', { id: 'a1', name: 'activity:import' });
+      g.group(after);
+      expect(after.action.group).to.eql({ anchor: 130, rule: 'activity:import' });
+    });
+
+    it('an op whose first row was cut starts over after a restart, whatever the replay holds', () => {
+      const g = new ActionGrouper();
+      const kept = opRow(200, 'policy:update', { id: 'x2', name: 'qos-rule-edit' });
+      kept.action.group = { anchor: 100, rule: 'qos-rule-edit' };
+      g.load([kept]);
+      const soon = opRow(250, 'policy:update', { id: 'x2', name: 'qos-rule-edit' });
+      g.group(soon);
+      expect(soon.action.group).to.eql({ anchor: 250, rule: 'qos-rule-edit' });
+    });
+
+    it('a replayed end under an unnamed op leaves no op of its flow open when the begin was cut', () => {
+      const g = new ActionGrouper();
+      const member = opRow(110, 'policy:update', { id: 'a3', name: 'activity:import' });
+      member.action.group = { anchor: 100, rule: 'activity:import' };
+      const end = opRow(120, 'activity:end', { id: 'a3' }, { activityId: 'act-3' });
+      end.action.group = { anchor: 100, rule: 'activity:import' };
+      g.load([member, end]);
+      const after = opRow(130, 'policy:update', { id: 'a3', name: 'activity:import' });
       g.group(after);
       expect(after.action.group).to.eql({ anchor: 130, rule: 'activity:import' });
     });
