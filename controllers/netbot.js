@@ -26,6 +26,7 @@ const asyncNative = require('../util/asyncNative.js');
 
 const ControllerBot = require('../lib/ControllerBot.js');
 const ActionOp = require('../lib/ActionOp.js');
+const ActionOpData = require('../lib/ActionOpData.js');
 
 const sem = require('../sensor/SensorEventManager.js').getInstance();
 
@@ -1191,7 +1192,7 @@ class netBot extends ControllerBot {
       }
       case "host": {
         let data = msg.data;
-        log.info("Setting Host", msg);
+        log.info("Setting Host", ActionOpData.forLog(msg));
 
         const { name } = data.value
         if (!name) {
@@ -1222,7 +1223,7 @@ class netBot extends ControllerBot {
       }
       case "tag": {
         let data = msg.data;
-        log.info("Setting tag", msg);
+        log.info("Setting tag", ActionOpData.forLog(msg));
 
         if (!data.value.name) {
           throw new Error("tag name required for setting name")
@@ -4487,7 +4488,7 @@ class netBot extends ControllerBot {
               ? _.get(rawmsg, 'message.obj.data.value', []).map(c => `mtype: ${c.mtype} item: ${c.data && c.data.item} target: ${c.target}, msgid: ${c.id}`)
               : `mtype: ${mtype} item: ${item} target: ${msg.target}, msgid: ${msg.id}`
           );
-          log.verbose(rawmsg.message)
+          log.verbose(ActionOpData.forLog(rawmsg.message))
         }
 
         // record api stats asynchronously

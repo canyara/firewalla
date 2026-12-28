@@ -86,4 +86,24 @@ describe('ActionOpData.sanitize', () => {
     expect(ActionOpData.forTrace(plain)).to.equal(plain);
     expect(ActionOpData.forTrace(null)).to.equal(null);
   });
+
+  // request log lines print whole objects: the request msg, its envelope and the RecordAction event
+  it('takes op data off what goes to a log line, keeping id name v and leaving the input', () => {
+    const op = { id, name, v: 1, data };
+    const bare = { id, name, v: 1 };
+    const msg = { id: 'm1', mtype: 'set', data: { item: 'host', value: {}, op } };
+    expect(ActionOpData.forLog(msg)).to.eql({ id: 'm1', mtype: 'set', data: { item: 'host', value: {}, op: bare } });
+    const message = { suppressLog: false, obj: msg };
+    expect(ActionOpData.forLog(message)).to.eql({ suppressLog: false, obj: ActionOpData.forLog(msg) });
+    const event = { type: 'RecordAction', action: { id: 'm1', action: { mtype: 'set', item: 'host', op } } };
+    expect(ActionOpData.forLog(event)).to.eql({ type: 'RecordAction', action: { id: 'm1', action: { mtype: 'set', item: 'host', op: bare } } });
+    expect([msg.data.op, message.obj.data.op, event.action.action.op]).to.eql([op, op, op]);
+    expect(op.data).to.equal(data);
+  });
+
+  it('gives a log line anything without op data as it is', () => {
+    for (const plain of [undefined, null, 's', { data: { op: { id, name } } }, { type: 'DeviceUpdate' }]) {
+      expect(ActionOpData.forLog(plain)).to.equal(plain);
+    }
+  });
 });
