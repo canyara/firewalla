@@ -178,6 +178,37 @@ describe('ActionGrouper', () => {
       expect(activities([row(5000, 'saveOvpnProfile', { profileId: 'nordUS', type: 'openvpn' })])).to.eql([]);
     });
 
+    it('names only separate requests a Content Filtering exclusion removal', () => {
+      const scope = ['AA:BB:CC:00:00:01'];
+      const bypass = (pid, target, affected) => ({ pid, type: 'category', action: 'bypass', target, purpose: 'family', scope, affectedPids: [affected] });
+      const linkedBy = rows => _.uniq(_.flatMap(rows, r => [_.get(r, 'action.group.rule'), ..._.map(_.get(r, 'action.group.followers', []), 'rule')]).filter(Boolean));
+      // a category change rebuilds the bypass rules of an excluded device in the same request (s2/f1)
+      const rebuildRows = [
+        row(1000, 'policy:delete', { policyID: '201' }, { id: 'rb-1', origin: bypass('201', 'porn', '101') }),
+        row(1000.1, 'policy:delete', { policyID: '202' }, { id: 'rb-1', origin: bypass('202', 'gamble', '102') }),
+        row(1000.2, 'policy:create', _.omit(bypass('', 'porn', '101'), 'pid'), { id: 'rb-1' }),
+        row(1000.3, 'policy:create', _.omit(bypass('', 'gamble', '102'), 'pid'), { id: 'rb-1' }),
+      ];
+      const rebuild = activities(rebuildRows);
+      expect(_.map(rebuild, 'name')).to.not.include('device-family-remove-exclusion');
+      expect(linkedBy(rebuildRows)).to.not.include('device-family-remove-exclusion');
+      // the same rebuild once nothing is excluded any more: only the deletes, in one request
+      const deletesOnly = activities([
+        row(1500, 'policy:delete', { policyID: '201' }, { id: 'rb-2', origin: bypass('201', 'porn', '101') }),
+        row(1500.1, 'policy:delete', { policyID: '202' }, { id: 'rb-2', origin: bypass('202', 'gamble', '102') }),
+      ]);
+      expect(_.map(deletesOnly, 'name')).to.not.include('device-family-remove-exclusion');
+      // nor the deletes of a device moving into a group, which never delete bypass rules (deleteHostAllPolicyAsync)
+      expect(_.map(deletesOnly, 'name')).to.not.include('device-rules-delete-all');
+      // Remove Exclusion on the device: one policy:delete request per bypass rule
+      const remove = activities([
+        row(2000, 'policy:delete', { policyID: '201' }, { id: 'rm-1', origin: bypass('201', 'porn', '101') }),
+        row(2000.4, 'policy:delete', { policyID: '202' }, { id: 'rm-2', origin: bypass('202', 'gamble', '102') }),
+        row(2000.8, 'policy:delete', { policyID: '203' }, { id: 'rm-3', origin: bypass('203', 'social', '103') }),
+      ]);
+      expect(remove).to.eql([{ ts: [2000, 2000.4, 2000.8], name: 'device-family-remove-exclusion' }]);
+    });
+
     it('names only a Network Control write a network save', () => {
       const net = 'network:9f2c1a7e-1111-4c2b-9a51-000000000001';
       // DNS Booster and Ad Block Apply To with a network ticked
@@ -447,6 +478,23 @@ describe('ActionGrouper', () => {
       const f = row(100, 'f'); const a = row(101, 'a'); a.id = f.id;
       [f, a].forEach(r => g.group(r));
       expect(a.action.group).to.eql({ followers: [{ ts: 100, rule: 'pre' }] });
+    });
+
+    it('joins a distinctId follower only from another request, either way', () => {
+      withRules([{ id: 'apart', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], link: [{ anchor: 'action.value.k', follower: 'action.value.k' }], distinctId: true, before: true, windowSec: 10 }]);
+      const g = new ActionGrouper();
+      const rows = [row(100, 'a', { k: 1 }, { id: 'r1' }), row(101, 'f', { k: 1 }, { id: 'r1' }), row(102, 'f', { k: 1 }, { id: 'r2' }),
+        row(200, 'f', { k: 2 }, { id: 'r3' }), row(201, 'a', { k: 2 }, { id: 'r3' }), row(300, 'f', { k: 3 }, { id: 'r4' }), row(301, 'a', { k: 3 }, { id: 'r5' })];
+      rows.forEach(r => g.group(r));
+      expect(rows[1].action).to.not.have.property('group'); // the anchor's own request
+      expect(rows[2].action.group).to.eql({ anchor: 100, rule: 'apart' });
+      expect(rows[4].action).to.not.have.property('group');
+      expect(rows[6].action.group).to.eql({ followers: [{ ts: 300, rule: 'apart' }] });
+    });
+
+    it('skips a rule that asks for both sameId and distinctId', () => {
+      withRules([{ id: 'both', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], sameId: true, distinctId: true, windowSec: 10 }]);
+      expect(new ActionGrouper().config().rules).to.eql([]);
     });
 
     it('takes the first rule in file order, as a follower or as an anchor', () => {
