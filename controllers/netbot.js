@@ -144,7 +144,7 @@ const VPNClient = require('../extension/vpnclient/VPNClient.js');
 const platform = require('../platform/PlatformLoader.js').getPlatform();
 const conncheck = require('../diagnostic/conncheck.js');
 const { delay, difference, networkChanges, withoutNewUuids, versionCompare, isValidCommonName, isCategoryDomainValid, isLocalDomainSuffixValid, gc, getPreferredName, alarmRef } = require('../util/util.js');
-const { policyDifference } = require('../lib/PolicyDiff.js');
+const { policyDifference, storedForm } = require('../lib/PolicyDiff.js');
 const { localDayStart } = require('../util/TimeSlot.js');
 const FRPSUCCESSCODE = 0;
 // copied from the alarm or traffic a rule was made from (AlarmManager2.buildPolicyFromAlarm, SuricataDetect) or its hits, not what the rule
@@ -592,13 +592,13 @@ class netBot extends ControllerBot {
   }
 
   // recordedOrigin replaces the changed fields as the recorded origin, the diff is still taken from orig.
-  // defaults: a policy's default values, the diff compares a key orig never stored against them
-  async _precedeRecord(msgid, orig, value, recordedOrigin, defaults) {
+  // policy: a set policy request's { defaults, merged, decided }, see PolicyDiff policyDifference()
+  async _precedeRecord(msgid, orig, value, recordedOrigin, policy) {
     try {
       const data = {};
       if (value !== undefined && _.isObject(orig) && _.isObject(value)) {
         data.origin = _.pick(orig, Object.keys(value));
-        data.diff = defaults ? policyDifference(value, orig, defaults) : difference(value, data.origin);
+        data.diff = policy ? policyDifference(value, orig, policy.defaults, policy) : difference(value, data.origin);
         if (recordedOrigin) data.origin = recordedOrigin;
       } else {
         data.origin = orig;
@@ -1115,17 +1115,35 @@ class netBot extends ControllerBot {
             throw { code: 400, msg: "invalid profileId" };
         }
 
-        const orig = await monitorable.loadPolicyAsync();
-        // origin is recorded as stored; a key never stored is no change when the request sends its default
-        await this._precedeRecord(msg.id, orig, value, undefined, monitorable.constructor.defaultPolicy());
+        // tag id lists as the loop below stores them, so the diff compares like with like
+        value = storedForm(value);
+        let orig = await monitorable.loadPolicyAsync();
+        // _notify() writes the system's notify whatever the target: diff and record against that one
+        if (_.has(value, "notify") && monitorable !== this.hostManager) {
+          const systemPolicy = await this.hostManager.loadPolicyAsync();
+          orig = _.has(systemPolicy, "notify") ? Object.assign({}, orig, { notify: systemPolicy.notify }) : _.omit(orig, "notify");
+        }
         // a port forward request looks the same added or edited: the forwarder's own match tells
-        if (target === "0.0.0.0" && _.isPlainObject(value.portforward)) {
+        let pfChange = null;
+        if (_.isPlainObject(value.portforward)) {
           const pf = value.portforward;
           const PortForward = require('../extension/portforward/portforward.js');
           const config = await rclient.getAsync('extension.portforward.config').then(JSON.parse).catch(() => null);
           const found = PortForward.prototype.find.call({ config: config || { maps: [] } }, pf) >= 0;
-          this.noteRequestChange(msg, pf.state === false || pf.state === 0 ? "deleted" : found ? "updated" : "created");
+          pfChange = pf.state === false || pf.state === 0 ? "deleted" : found ? "updated" : "created";
+          // removePort() of a forward the forwarder does not have changes nothing
+          if (pfChange === "deleted" && !found) pfChange = null;
         }
+        // origin is recorded as stored; a key never stored is no change when the request sends its default.
+        // The system setter merges some keys into the stored object (HostManager setPolicyAsync()); the forwards
+        // live in extension.portforward.config, not in the policy
+        await this._precedeRecord(msg.id, orig, value, undefined, {
+          defaults: monitorable.constructor.defaultPolicy(),
+          merged: monitorable === this.hostManager ? HostManager.mergedPolicyKeys() : [],
+          decided: _.isPlainObject(value.portforward) ? { portforward: Boolean(pfChange) } : {},
+        });
+        if (target === "0.0.0.0" && _.isPlainObject(value.portforward))
+          this.noteRequestChange(msg, pfChange || "deleted");
 
         let skipBgSave = false;
         const valueKeys = Object.keys(value);
@@ -1148,11 +1166,7 @@ class netBot extends ControllerBot {
             if (target != '0.0.0.0') continue
           }
 
-          for (const type of Object.keys(Constants.TAG_TYPE_MAP)) {
-            const config = Constants.TAG_TYPE_MAP[type];
-            if (o === config.policyKey && _.isArray(policyData))
-              policyData = policyData.map(String);
-          }
+          // tag id lists come as strings, storedForm() above
           await monitorable.setPolicyAsync(o, policyData);
         }
 

@@ -2665,9 +2665,12 @@ module.exports = class HostManager extends Monitorable {
     })
   }
 
+  // the policy keys setPolicyAsync() merges into the stored object, a sub-key the request leaves out stays
+  static mergedPolicyKeys() { return ['dnsmasq', 'vpn'] }
+
   async setPolicyAsync(name, policy, syncToMsp = false) {
     if (!this.policy) await this.loadPolicyAsync();
-    if (name == 'dnsmasq' || name == 'vpn') {
+    if (HostManager.mergedPolicyKeys().includes(name)) {
       policy = Object.assign({}, this.policy[name], policy)
     }
 
