@@ -260,13 +260,41 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
     }
   });
 
-  it('margin reads take the page read\'s limit', async () => {
+  it('the older margin takes the page read\'s limit, the newer one the op row cap', async () => {
     const plugin = new ActionPlugin({});
     for (const [count, limit] of [[10, 200], [100, 400], [1000, 2000]]) for (const reverse of [true, false]) {
       const fake = use([row(T - 50, op1()), row(T - 10, op2())]);
       await plugin.getActionHistory({ op: true, reverse, count, ts: T - 1000, ets: T });
       expect(fake.calls.length).to.equal(3);
-      for (const call of fake.calls) expect(call.slice(call.indexOf('LIMIT'))).to.eql(['LIMIT', 0, limit]);
+      const limitOf = (call) => call.slice(call.indexOf('LIMIT'));
+      const [pageRead, above, below] = fake.calls;
+      expect(limitOf(pageRead)).to.eql(['LIMIT', 0, limit]);
+      expect(above[0]).to.equal('zrangebyscore');
+      expect(limitOf(above)).to.eql(['LIMIT', 0, 2000]);
+      expect(below[0]).to.equal('zrevrangebyscore');
+      expect(limitOf(below)).to.eql(['LIMIT', 0, limit]);
+    }
+  });
+
+  it('an op with a busy window between its rows comes once', async () => {
+    const plugin = new ActionPlugin({});
+    // op-long has rows at T - 1000 and T - 100, 500 one-row ops between them
+    const rows = [row(T - 1000, { id: 'op-long', name: 'rules.rule.created' }), row(T - 100, { id: 'op-long', name: 'rules.rule.created' })]
+      .concat(_.range(500).map(i => row(T - 900 + i, { id: `op-${i}`, name: 'rules.rule.created' })));
+    use(rows);
+    for (const reverse of [true, false]) {
+      const seen = [];
+      let ts = T - 4000, ets = T, pages = 0;
+      for (; pages < 50; pages++) {
+        const res = await plugin.getActionHistory({ op: true, reverse, count: 50, ts, ets });
+        seen.push(...res.actions.map(e => e.action.op.id));
+        if (res.nextTs === null) break;
+        if (reverse) ets = res.nextTs; else ts = res.nextTs;
+      }
+      expect(pages).to.be.above(5);
+      expect(seen.filter(id => id === 'op-long')).to.eql(['op-long']);
+      expect(seen.length).to.equal(501);
+      expect(_.uniq(seen).length).to.equal(501);
     }
   });
 

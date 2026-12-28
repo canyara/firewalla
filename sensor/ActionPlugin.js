@@ -155,10 +155,13 @@ class ActionPlugin extends Sensor {
     const truncated = results.length / 2 >= limit;
     const edge = results.length ? Number(results[results.length - 1]) : null;
     const { low, high } = ActionHistoryOps.pageBounds({ lo, hi, reverse, truncated, edge });
-    // nearest first, each no more rows than the page read, so a busy window drops the far end: an op there shows
-    // fewer rows, never another op's. The page read has the row at a cut edge, not the one at lo
+    // nearest first, so a busy window drops the far end. Above shows which ops end past the page, they are left to
+    // it: up to MAX_OP_ROWS rows. Below finds the older rows of the page's ops: up to the page read's limit, an op
+    // there may show fewer rows, never another op's. The page read has the row at a cut edge, not the one at lo.
+    // An op can still come on two pages, with part of its rows each time, when more than MAX_OP_ROWS rows lie
+    // above the page before its newest row, or when its rows are more than spanSec apart
     const [above, below] = await Promise.all([
-      rclient.zrangebyscoreAsync(key, `(${high}`, high + span, "LIMIT", 0, limit),
+      rclient.zrangebyscoreAsync(key, `(${high}`, high + span, "LIMIT", 0, MAX_OP_ROWS),
       low === -Infinity ? [] : rclient.zrevrangebyscoreAsync(key, truncated && reverse ? `(${low}` : low, low - span, "LIMIT", 0, limit),
     ]);
     // a row with no op in its text has none to show, it is not parsed
