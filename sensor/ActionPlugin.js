@@ -23,8 +23,14 @@ const key = "action:history";
 const rclient = require('../util/redis_manager').getRedisClient();
 const sem = require('./SensorEventManager.js').getInstance();
 const ActionGrouper = require('../lib/ActionGrouper.js');
+const ActionHistoryOps = require('../lib/ActionHistoryOps.js');
 
 const DEFAULT_RECENT = 24 * 3600; // seconds
+// rows one op query reads at most: a few per entry asked for, an op of a long flow has more
+const OP_ROWS_PER_ENTRY = 4;
+const MIN_OP_ROWS = 200;
+const MAX_OP_ROWS = 2000;
+const MAX_MARGIN_ROWS = 5000; // spanSec of rows past each end of a page
 
 
 // action.autoTriggered
@@ -68,7 +74,7 @@ class ActionPlugin extends Sensor {
   async getActionHistory(options = {}) {
     try {
       log.info("get action history options", options);
-      let { ts, count, ets, target, item, mtype, items, platform, reverse, recent } = options;
+      let { ts, count, ets, target, item, mtype, items, platform, reverse, recent, op, opid } = options;
       const now = Date.now() / 1000;
       // a caller that names a bound (MSP sync starts from ts 0) keeps its range as before; recent narrows it,
       // and a call with no bound gets the last 24 hours
@@ -77,6 +83,18 @@ class ActionPlugin extends Sensor {
       if (!count) count = 200;
       if (Number(recent) > 0) ts = Math.max(Number(ts) || 0, now - Number(recent));
       else if (!bounded) ts = now - DEFAULT_RECENT;
+      const keep = (i) => {
+        if (hiddenAction(i)) return false; // skip local action
+        if (item) if (!i.action || !i.action.item || i.action.item != item) return false;
+        if (items) if (!i.action || !i.action.item || !items.includes(i.action.item)) return false;
+        if (target) if (!i.target || i.target != target) return false;
+        if (mtype) if ((_.get(i, 'action.mtype') || i.mtype) != mtype) return false;
+        if (platform) return matchPlatform(i, platform);
+        return true
+      };
+      // the op the App tagged requests with (firecommit#3550): its rows, or one entry per op
+      if (!_.isNil(opid)) return await this.getOpRows(String(opid), options, now, keep);
+      if (op) return await this.getOps({ ts, ets, count, reverse }, now, keep);
       ts = ts ? `(${ts}` : '-inf';
       let results;
       if (reverse) {
@@ -102,15 +120,7 @@ class ActionPlugin extends Sensor {
           if (!obj) return null;
           return obj;
         })
-        .filter(x => !!x).filter(i => {
-          if (hiddenAction(i)) return false; // skip local action
-          if (item) if (!i.action || !i.action.item || i.action.item != item) return false;
-          if (items) if (!i.action || !i.action.item || !items.includes(i.action.item)) return false;
-          if (target) if (!i.target || i.target != target) return false;
-          if (mtype) if ((_.get(i, 'action.mtype') || i.mtype) != mtype) return false;
-          if (platform) return matchPlatform(i, platform);
-          return true
-        });
+        .filter(x => !!x).filter(keep);
 
       const result = {
         count: actionObjects.length,
@@ -122,6 +132,51 @@ class ActionPlugin extends Sensor {
       log.warn('Get action history error', e);
       return null;
     }
+  }
+
+  // how far apart the rows of one op can be
+  opSpanSec() {
+    if (!this.grouper && !this.queryGrouper) this.queryGrouper = new ActionGrouper();
+    return ActionHistoryOps.spanSec(this.grouper || this.queryGrouper);
+  }
+
+  // one entry per op whose newest row is in (ts, ets]. The page's rows are read up to a limit as before, then
+  // spanSec beyond them both ways for the op's other rows: an op whose newest row is past the page is left to
+  // that page. Three range reads per call, none per row or per op
+  async getOps({ ts, ets, count, reverse }, now, keep) {
+    const span = this.opSpanSec();
+    const lo = Number(ts) || -Infinity;
+    const hi = Number.isFinite(Number(ets)) ? Number(ets) : now;
+    const n = Math.max(1, Math.floor(Number(count)) || 1);
+    const limit = Math.min(MAX_OP_ROWS, Math.max(MIN_OP_ROWS, n * OP_ROWS_PER_ENTRY));
+    const from = lo === -Infinity ? '-inf' : `(${lo}`;
+    const results = (reverse ? await rclient.zrevrangebyscoreAsync(key, hi, from, "WITHSCORES", "LIMIT", 0, limit)
+      : await rclient.zrangebyscoreAsync(key, from, hi, "WITHSCORES", "LIMIT", 0, limit)) || [];
+    const truncated = results.length / 2 >= limit;
+    const edge = results.length ? Number(results[results.length - 1]) : null;
+    const { low, high } = ActionHistoryOps.pageBounds({ lo, hi, reverse, truncated, edge });
+    // nearest first, so a cap drops the far end; the page read has the row at a cut edge, not the one at lo
+    const [above, below] = await Promise.all([
+      rclient.zrangebyscoreAsync(key, `(${high}`, high + span, "LIMIT", 0, MAX_MARGIN_ROWS),
+      low === -Infinity ? [] : rclient.zrevrangebyscoreAsync(key, truncated && reverse ? `(${low}` : low, low - span, "LIMIT", 0, MAX_MARGIN_ROWS),
+    ]);
+    // a row with no op in its text has none to show, it is not parsed
+    const rows = results.filter((x, i) => i % 2 == 0).concat(above || [], below || []).filter(str => str.includes('"op":'))
+      .map(str => this.stringToJSON(str)).filter(x => !!x).filter(keep);
+    const { entries, nextTs } = ActionHistoryOps.page(rows, { low, high, count: n, reverse, truncated });
+    return { count: entries.length, actions: entries, nextTs, opCollapsed: true };
+  }
+
+  // the rows of one op, oldest first. The App sends the entry's firstTs and lastTs as ts and ets, the read goes
+  // spanSec beyond them, never the whole history
+  async getOpRows(opid, options, now, keep) {
+    const span = this.opSpanSec();
+    const hi = Number.isFinite(Number(options.ets)) && Number(options.ets) > 0 ? Number(options.ets) : now;
+    const lo = Number.isFinite(Number(options.ts)) && Number(options.ts) > 0 ? Math.min(Number(options.ts), hi) : hi;
+    const results = await rclient.zrangebyscoreAsync(key, lo - span, hi + span, "LIMIT", 0, MAX_MARGIN_ROWS) || [];
+    const actions = results.filter(str => str.includes(JSON.stringify(opid))).map(str => this.stringToJSON(str)).filter(x => !!x)
+      .filter(r => _.get(r, 'action.op.id') === opid).filter(keep);
+    return { count: actions.length, actions, nextTs: null };
   }
 
   async recordAction(action) {
