@@ -682,6 +682,27 @@ describe('ActionGrouper', () => {
       expect(new ActionGrouper().config().rules.length).to.equal(shipped.rules.length);
     });
 
+    it('skips a rule whose link is no list of anchor and follower paths', () => {
+      const adj = { anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], adjacent: true, windowSec: 10 };
+      withRules([false, 0, '', { anchor: 'action.value.k', follower: 'action.value.k' }, [null], ['k']].map((link, i) => Object.assign({ id: `bad${i}`, link }, adj))
+        .concat([Object.assign({ id: 'ok', link: [] }, adj)]));
+      expect(new ActionGrouper().config().rules.map(r => r.id)).to.eql(['ok']);
+    });
+
+    it('skips a rule with a matcher at its top level, where it would constrain nothing', () => {
+      withRules(['target', 'action', 'value', 'diffHas'].map(k => Object.assign({ id: `top-${k}`, [k]: k === 'diffHas' ? 'k' : k === 'action' ? { item: 'a' } : k === 'target' ? { eq: 'tag:1' } : { 'action.value.k': { eq: 1 } } },
+        { anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], sameId: true, windowSec: 10 })).concat([linkRule]));
+      expect(new ActionGrouper().config().rules.map(r => r.id)).to.eql(['link']);
+    });
+
+    it('keeps the first of two rules with one id, as the rules check rejects the second', () => {
+      const other = { id: 'link', anchor: { action: { item: 'b' } }, followers: [{ action: { item: 'f' } }], sameId: true, windowSec: 10 };
+      withRules([linkRule, other]);
+      const conf = new ActionGrouper().config();
+      expect(conf.rules.length).to.equal(1);
+      expect(conf.rules[0].link.length).to.equal(1);
+    });
+
     it('links on a common value within the window only', () => {
       withRules([linkRule]);
       const g = new ActionGrouper();
