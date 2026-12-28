@@ -1201,6 +1201,46 @@ describe('ActionGrouper', () => {
       expect(later.action).to.not.have.property('group');
     });
 
+    // the row cache keeps keepSec (60 s here), an op stays open for maxSec (600 s): a stale row can name an
+    // anchor whose row is gone while its op or activity is still open
+    it('replay closes an op a stale row links to after its row left the row cache', () => {
+      const g = new ActionGrouper();
+      const a = opRow(100, 'policy:create', { id: 'A', name: 'dmz-save' });
+      a.action.group = { anchor: 100, rule: 'dmz-save' };
+      const b = opRow(400, 'policy:update', { id: 'B', name: 'qos-rule-edit' });
+      b.action.group = { anchor: 100, rule: 'qos-rule-edit' };
+      g.load([a, b]);
+      const more = opRow(401, 'policy:update', { id: 'A', name: 'dmz-save' });
+      g.group(more);
+      expect(more.action.group).to.eql({ anchor: 401, rule: 'dmz-save' });
+    });
+
+    it('replay closes an open activity a stale row links to after its begin left the row cache', () => {
+      const g = new ActionGrouper();
+      const begin = row(100, 'activity:begin', { activityId: 'imp1', kind: 'import' });
+      const m1 = row(150, 'x', {}); m1.action.group = { anchor: 100, rule: 'activity:import' };
+      const m2 = row(200, 'x', {}); m2.action.group = { anchor: 100, rule: 'activity:import' };
+      const stale = opRow(230, 'policy:update', { id: 'S', name: 'qos-rule-edit' });
+      stale.action.group = { anchor: 100, rule: 'activity:import' };
+      g.load([begin, m1, m2, stale]);
+      const later = row(240, 'x', {});
+      g.group(later);
+      expect(later.action).to.not.have.property('group');
+    });
+
+    it('replay drops an ended activity a stale row links to after its begin left the row cache', () => {
+      const g = new ActionGrouper();
+      const begin = row(100, 'activity:begin', { activityId: 'imp2', kind: 'import' });
+      const m1 = row(150, 'x', {}); m1.action.group = { anchor: 100, rule: 'activity:import' };
+      // 150 s idle: the activity has ended when this row comes
+      const stale = opRow(300, 'policy:update', { id: 'S', name: 'qos-rule-edit' });
+      stale.action.group = { anchor: 100, rule: 'activity:import' };
+      g.load([begin, m1, stale]);
+      const lateEnd = row(310, 'activity:end', { activityId: 'imp2' });
+      g.group(lateEnd);
+      expect(lateEnd.action).to.not.have.property('group');
+    });
+
     it('keeps at most a bounded number of open ops per phone', () => {
       const g = new ActionGrouper();
       for (let i = 0; i < 300; i++) g.group(opRow(100 + i / 100, 'policy:update', { id: `burst-${i}`, name: 'dmz-save' }));
