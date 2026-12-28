@@ -343,7 +343,9 @@ describe('ActionGrouper', () => {
         row(1001, 'policy:create', _.omit(template('', 'tiktok.com', to), 'pid'), { id: 'b1' }),
         row(1001.1, 'policy:create', _.omit(template('', 'tiktokv.com', to), 'pid'), { id: 'b1' }),
       ]);
-      for (const [from, to, name] of [['0', 1, 'app-rule-pause-legacy'], ['1', 0, 'app-rule-resume-legacy'], ['0', 0, 'app-rule-edit-legacy'], ['1', 1, 'app-rule-edit-legacy']]) {
+      // a missing disabled is an active rule, as Policy.isDisabled() reads it (another client may leave it out)
+      for (const [from, to, name] of [['0', 1, 'app-rule-pause-legacy'], ['1', 0, 'app-rule-resume-legacy'], ['0', 0, 'app-rule-edit-legacy'], ['1', 1, 'app-rule-edit-legacy'],
+        [undefined, 1, 'app-rule-pause-legacy'], ['1', undefined, 'app-rule-resume-legacy'], [undefined, 0, 'app-rule-edit-legacy'], ['0', undefined, 'app-rule-edit-legacy'], ['1', 1, 'app-rule-edit-legacy']]) {
         const acts = redo(from, to);
         expect(_.map(acts, 'name'), `${from} -> ${to}`).to.not.include('app-rule-create-legacy-batch');
         expect(nameOf(acts, 1001), `${from} -> ${to}`).to.equal(name);
@@ -497,6 +499,19 @@ describe('ActionGrouper', () => {
       ]);
       expect(nameOf(turnOn(1000, 'default'), 1009)).to.not.equal('active-protect-strict');
       expect(nameOf(turnOn(2000, 'strict'), 2009)).to.equal('active-protect-strict');
+    });
+
+    it('names a Smart Queue pause or resume with a missing disabled, read as active like Policy.isDisabled()', () => {
+      const half = (pid, disabled) => _.omitBy({ pid, type: 'mac', target: 'AA:AA:AA:AA:AA:01', action: 'qos', trafficDirection: 'download', rateLimit: '5Mbit', disabled }, _.isUndefined);
+      const redo = (from, to) => activities([
+        row(1000, 'policy:delete', { policyID: '80' }, { id: 'Q', origin: half('80', from) }),
+        row(1000.1, 'policy:create', half('80', to), { id: 'Q' }),
+      ]);
+      // the App sends disabled 0 or 1 (FWPolicyMetaData toPayload); the box reads back "0" or "1"
+      for (const [from, to, name] of [['0', 1, 'qos-rule-pause'], [undefined, 1, 'qos-rule-pause'], ['1', 0, 'qos-rule-resume'], ['1', undefined, 'qos-rule-resume'],
+        ['0', 0, 'qos-rule-edit'], [undefined, 0, 'qos-rule-edit'], ['1', 1, 'qos-rule-edit'], [undefined, undefined, 'qos-rule-edit']]) {
+        expect(redo(from, to), `${from} -> ${to}`).to.eql([{ ts: [1000, 1000.1], name }]);
+      }
     });
 
     it('keeps a Smart Queue app rule pause out of the app rule created before it', () => {
