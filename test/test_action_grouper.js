@@ -139,6 +139,45 @@ describe('ActionGrouper', () => {
       expect(shortcut).to.eql([{ ts: [2000, 2001, 2002], name: 'device-vpn-client-turn-on' }]);
     });
 
+    it('names an edit of a VPN client profile an update, a plain delete or save not', () => {
+      const multi = state => ({ vpnClient: { multiClients: state ? [{ state: true, type: 'openvpn', openvpn: { profileId: 'nordUS' } }] : [] } });
+      // edit a connected 3rd-party profile: disconnect, delete, save under the same profileId, connect again
+      const edit = activities([
+        row(1000, 'stopVpnClient', { profileId: 'nordUS', type: 'openvpn' }),
+        set(1003, 'policy', multi(false), { origin: multi(true), diff: ['vpnClient'] }),
+        row(1004, 'deleteOvpnProfile', { profileId: 'nordUS' }),
+        row(1005, 'saveOvpnProfile', { profileId: 'nordUS', type: 'openvpn', settings: { subtype: '3rdparty' } }),
+        row(1008, 'startVpnClient', { profileId: 'nordUS', type: 'openvpn' }),
+        set(1012, 'policy', multi(true), { origin: multi(false), diff: ['vpnClient'] }),
+      ]);
+      expect(nameOf(edit, 1004)).to.equal('vpn-client-profile-update');
+      expect(activityOf(edit, 1004)).to.include.members([1000, 1003, 1004, 1005]);
+      // legacy box: the selected profile is cleared first
+      const legacy = activities([
+        set(2000, 'policy', { vpnClient: { state: false, openvpn: { profileId: 'nordUS' } } }, { origin: { vpnClient: { state: true, openvpn: { profileId: 'nordUS' } } }, diff: ['vpnClient'] }),
+        row(2002, 'stopVpnClient', { profileId: 'nordUS', type: 'openvpn' }),
+        row(2005, 'deleteOvpnProfile', { profileId: 'nordUS' }),
+        row(2006, 'saveOvpnProfile', { profileId: 'nordUS', type: 'openvpn' }),
+      ]);
+      expect(nameOf(legacy, 2005)).to.equal('vpn-client-profile-update');
+      // a plain delete stays a delete
+      const del = activities([
+        row(3000, 'policy:delete', { policyID: '9' }, { origin: { pid: '9', type: 'net', action: 'allow', purpose: 'vpn_nordUS' } }),
+        row(3002, 'stopVpnClient', { profileId: 'nordUS', type: 'openvpn' }),
+        row(3003, 'deleteOvpnProfile', { profileId: 'nordUS' }),
+      ]);
+      expect(del).to.eql([{ ts: [3000, 3002, 3003], name: 'vpn-client-profile-delete' }]);
+      // a new profile saved right after another one was deleted is no update
+      const other = activities([
+        row(4000, 'stopVpnClient', { profileId: 'nordUS', type: 'openvpn' }),
+        row(4001, 'deleteOvpnProfile', { profileId: 'nordUS' }),
+        row(4003, 'saveOvpnProfile', { profileId: 'proton1', type: 'openvpn' }),
+      ]);
+      expect(_.map(other, 'name')).to.not.include('vpn-client-profile-update');
+      expect(activityOf(other, 4003)).to.eql([4003]);
+      expect(activities([row(5000, 'saveOvpnProfile', { profileId: 'nordUS', type: 'openvpn' })])).to.eql([]);
+    });
+
     it('names only a Network Control write a network save', () => {
       const net = 'network:9f2c1a7e-1111-4c2b-9a51-000000000001';
       // DNS Booster and Ad Block Apply To with a network ticked
