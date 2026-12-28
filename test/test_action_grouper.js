@@ -541,6 +541,58 @@ describe('ActionGrouper', () => {
     expect(set.action).to.not.have.property('group');
   });
 
+  describe('partOnly', () => {
+    it('marks a lone enableWebToken partOnly, the request remote support sends alone', () => {
+      const g = new ActionGrouper();
+      const token = row(100, 'enableWebToken', {});
+      g.group(token);
+      expect(token.action.partOnly).to.equal(true);
+      expect(token.action).to.not.have.property('group');
+    });
+
+    it('still groups a partOnly row a rule links, and marks only the listed requests', () => {
+      const g = new ActionGrouper();
+      // web sign-in: enableWebToken, then setAndStartGuardianService
+      const token = row(100, 'enableWebToken', {});
+      const start = row(101, 'setAndStartGuardianService', { server: 'https://my.firewalla.com', region: 'us' });
+      [token, start].forEach(r => g.group(r));
+      expect(token.action.partOnly).to.equal(true);
+      expect(start.action).to.not.have.property('partOnly');
+      expect(start.action.group).to.eql({ followers: [{ ts: 100, rule: 'guardian-web-or-msp-connect' }] });
+      // Settings -> sign out of web access: the server stop joins the member delete
+      const stop = row(200, 'stopGuardianSocketioServer', {});
+      const del = row(200.5, 'group:eid:delete', { eid: 'eid-web' });
+      [stop, del].forEach(r => g.group(r));
+      expect(stop.action.partOnly).to.equal(true);
+      expect(del.action).to.not.have.property('partOnly');
+      expect(del.action.group).to.eql({ followers: [{ ts: 200, rule: 'revoke-web-access' }] });
+    });
+
+    it('lets a partOnly row anchor a group, and leaves rows of an activity or a named op unmarked', () => {
+      withRules([{ id: 'r', anchor: { action: { item: 'step' } }, followers: [{ action: { item: 'f' } }], sameId: true, windowSec: 10 }],
+        { partOnly: [{ action: { item: 'step' } }], activity: { idleSec: 60, maxSec: { default: 600 } } });
+      const g = new ActionGrouper();
+      const step = row(100, 'step', {}, { id: 'b' });
+      const f = row(101, 'f', {}, { id: 'b' });
+      [step, f].forEach(r => g.group(r));
+      expect(step.action.partOnly).to.equal(true);
+      expect(f.action.group).to.eql({ anchor: 100, rule: 'r' });
+      const inOp = row(200, 'step', {}, { action: { op: { id: 'o1', name: 'web-sign-in' } } });
+      const begin = row(300, 'activity:begin', { activityId: 'a1', kind: 'import' });
+      const inActivity = row(301, 'step', {});
+      [inOp, begin, inActivity].forEach(r => g.group(r));
+      expect(inOp.action).to.not.have.property('partOnly');
+      expect(inActivity.action).to.not.have.property('partOnly');
+    });
+
+    it('drops a saved partOnly when it replays a row', () => {
+      withRules([], { partOnly: [{ action: { item: 'step' } }] });
+      const g = new ActionGrouper();
+      g.load([row(100, 'other', {}, { action: { partOnly: true } })]);
+      expect(g.phones.get('phone-a').rows[0].row.action).to.not.have.property('partOnly');
+    });
+  });
+
   describe('op from the App', () => {
     const LINK = [{ id: 'pf', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }],
       link: [{ anchor: 'action.value.k', follower: 'action.value.k' }], windowSec: 60 }];
