@@ -189,6 +189,15 @@ describe('ActionGrouper', () => {
       expect(_.map(off, 'name')).to.not.include('adblock-enable-with-mode');
     });
 
+    // netbot deleteOvpnProfile throws for a running profile: the box records success false (code 400)
+    it('names no stop after a failed profile delete a profile delete', () => {
+      const acts = activities([
+        row(1000, 'deleteOvpnProfile', { profileId: 'nordUS' }, { success: false }),
+        row(1005, 'stopVpnClient', { profileId: 'nordUS', type: 'openvpn' }),
+      ]);
+      expect(_.map(acts, 'name')).to.not.include('vpn-client-profile-delete');
+    });
+
     it('names an edit of a VPN client profile an update, a plain delete or save not', () => {
       const multi = state => ({ vpnClient: { multiClients: state ? [{ state: true, type: 'openvpn', openvpn: { profileId: 'nordUS' } }] : [] } });
       // edit a connected 3rd-party profile: disconnect, delete, save under the same profileId, connect again
