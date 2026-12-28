@@ -227,6 +227,31 @@ describe('ActionGrouper', () => {
       expect(moved).to.eql([{ ts: [2000, 2000.2], name: 'device-rules-delete-all' }]);
     });
 
+    it('keeps the template rule deletes of one legacy app rule out of a device rules delete', () => {
+      // a legacy app rule (box without TLX target lists) is one template rule per app domain, each carrying the
+      // App's app_uid; pausing, resuming or editing it deletes them in one request (deleteAppPolicy) and creates
+      // them again in the next (createAppPolicy). Non-app rules carry app_uid "" (FWPolicy setAppUidAndAppName)
+      const uid = '4f1c2a9e-0b7d-4c55-9a51-3e2f00000001';
+      const template = (pid, target) => ({ pid, type: 'dns', action: 'block', target, app_name: 'tiktok', app_uid: uid, scope: ['AA:AA:AA:AA:AA:01'] });
+      const pause = activities([
+        row(1000, 'policy:delete', { policyID: '40' }, { id: 'a1', origin: template('40', 'tiktok.com') }),
+        row(1000.1, 'policy:delete', { policyID: '41' }, { id: 'a1', origin: template('41', 'tiktokv.com') }),
+        row(1000.5, 'policy:create', _.omit(Object.assign(template('', 'tiktok.com'), { disabled: 1 }), 'pid'), { id: 'b1' }),
+        row(1000.6, 'policy:create', _.omit(Object.assign(template('', 'tiktokv.com'), { disabled: 1 }), 'pid'), { id: 'b1' }),
+      ]);
+      expect(_.map(pause, 'name')).to.not.include('device-rules-delete-all');
+      // a device moving into a group still deletes its app rule with its other rules as one action
+      const own = (pid, target, extra = {}) => Object.assign({ pid, type: 'dns', action: 'block', target, app_uid: '', app_name: '', scope: ['AA:AA:AA:AA:AA:01'] }, extra);
+      const moved = activities([
+        row(2000, 'policy:delete', { policyID: '90' }, { id: 'm1', origin: own('90', 'youtube.com') }),
+        row(2000.1, 'policy:delete', { policyID: '40' }, { id: 'm1', origin: template('40', 'tiktok.com') }),
+        row(2000.2, 'policy:delete', { policyID: '41' }, { id: 'm1', origin: template('41', 'tiktokv.com') }),
+        // a rule saved without app_uid (another client) still anchors
+        row(2000.3, 'policy:delete', { policyID: '92' }, { id: 'm1', origin: _.omit(own('92', 'example.com', { action: 'allow' }), ['app_uid', 'app_name']) }),
+      ]);
+      expect(moved).to.eql([{ ts: [2000, 2000.1, 2000.2, 2000.3], name: 'device-rules-delete-all' }]);
+    });
+
     it('names only a Network Control write a network save', () => {
       const net = 'network:9f2c1a7e-1111-4c2b-9a51-000000000001';
       // DNS Booster and Ad Block Apply To with a network ticked
@@ -673,6 +698,21 @@ describe('ActionGrouper', () => {
       rows.forEach(r => g.group(r));
       expect(rows[1].action.group).to.eql({ anchor: 100, rule: 'good' });
       expect(rows[2].action).to.not.have.property('partOnly');
+    });
+
+    it('matches empty on a missing or empty string value, and on nothing else', () => {
+      withRules([{ id: 'e', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' }, value: { 'action.value.k': { empty: true } } }], sameId: true, windowSec: 10 },
+        { id: 'n', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' }, value: { 'action.value.k': { empty: false } } }], sameId: true, windowSec: 10 },
+        { id: 'bad', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' }, value: { 'action.value.k': { empty: 'yes' } } }], sameId: true, windowSec: 10 }]);
+      const g = new ActionGrouper();
+      expect(g.config().rules.map(r => r.id)).to.eql(['e', 'n']);
+      const rules = [{}, { k: '' }, { k: 'x' }, { k: 0 }, { k: false }].map((value, i) => {
+        const ts = 100 + i * 10;
+        const rows = [row(ts, 'a', {}, { id: `s${i}` }), row(ts + 1, 'f', value, { id: `s${i}` })];
+        rows.forEach(r => g.group(r));
+        return rows[1].action.group.rule;
+      });
+      expect(rules).to.eql(['e', 'e', 'n', 'n', 'n']);
     });
 
     it('marks automatic rows and keeps them out of groups', () => {
