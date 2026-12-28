@@ -163,6 +163,49 @@ describe('ActionGrouper', () => {
       expect(off).to.eql([{ ts: [4000, 4002], name: 'vpn-client-multi-disconnect' }]);
     });
 
+    // FWVPNClientHelper -multiVPNClientDisconn: stopVpnClient, then the list without the profile
+    it('names turning off one of several VPN clients a disconnect, and the remaining list no connect', () => {
+      const entry = profileId => ({ state: true, type: 'wireguard', wireguard: { profileId } });
+      const list = (...ids) => ({ vpnClient: { multiClients: ids.map(entry) } });
+      const oneOfThree = activities([
+        row(1000, 'stopVpnClient', { profileId: 'b', type: 'wireguard' }),
+        set(1002, 'policy', list('a', 'c'), { origin: list('a', 'b', 'c'), diff: ['vpnClient'] }),
+      ]);
+      expect(oneOfThree).to.eql([{ ts: [1000, 1002], name: 'vpn-client-multi-disconnect' }]);
+      // F8: the remaining list keeps a on; applying a to a device 4 s later is another action
+      const thenDevice = activities([
+        row(2000, 'stopVpnClient', { profileId: 'b', type: 'wireguard' }),
+        set(2002, 'policy', list('a'), { origin: list('a', 'b'), diff: ['vpnClient'] }),
+        set(2006, 'policy', { vpnClient: { state: true, profileId: 'a' } }, { target: 'AA:BB:CC:00:00:01', origin: { vpnClient: { state: false } }, diff: ['vpnClient'] }),
+      ]);
+      expect(_.map(thenDevice, 'name')).to.not.include('vpn-client-multi-connect');
+      expect(nameOf(thenDevice, 2000)).to.equal('vpn-client-multi-disconnect');
+      expect(activityOf(thenDevice, 2000)).to.not.include(2006);
+    });
+
+    // FWVPNClientHelper -multiVPNClientConn: startVpnClient, device commits, then the list with the profile added
+    it('names turning on a VPN client while others are on a connect', () => {
+      const entry = profileId => ({ state: true, type: 'wireguard', wireguard: { profileId } });
+      const list = (...ids) => ({ vpnClient: { multiClients: ids.map(entry) } });
+      const acts = activities([
+        row(1000, 'startVpnClient', { profileId: 'c', type: 'wireguard' }),
+        set(1002, 'policy', { vpnClient: { state: true, profileId: 'c' } }, { target: 'AA:BB:CC:00:00:01', origin: { vpnClient: { state: false } }, diff: ['vpnClient'] }),
+        set(1003, 'policy', list('a', 'b', 'c'), { origin: list('a', 'b'), diff: ['vpnClient'] }),
+      ]);
+      expect(acts).to.eql([{ ts: [1000, 1002, 1003], name: 'device-vpn-client-turn-on' }]);
+      const page = activities([
+        row(2000, 'startVpnClient', { profileId: 'c', type: 'wireguard' }),
+        set(2003, 'policy', list('a', 'b', 'c'), { origin: list('a', 'b'), diff: ['vpnClient'] }),
+      ]);
+      expect(page).to.eql([{ ts: [2000, 2003], name: 'vpn-client-multi-connect' }]);
+      // a save that lists a profile already on did not connect it
+      const again = activities([
+        row(3000, 'startVpnClient', { profileId: 'a', type: 'wireguard' }),
+        set(3003, 'policy', list('a', 'b'), { origin: list('a', 'b'), diff: ['vpnClient'] }),
+      ]);
+      expect(_.map(again, 'name')).to.not.include('vpn-client-multi-connect');
+    });
+
     it('names no box commit with notifications off a Send Alarm Only', () => {
       const commit = state => set(1002, 'policy', { notify: { state, ALARM_GAME: false }, vpn: { state: false } }, { diff: ['vpn'] });
       for (const state of [0, false]) {
@@ -765,6 +808,33 @@ describe('ActionGrouper', () => {
       [a, f1, f2].forEach(r => g.group(r));
       expect(f1.action.group).to.eql({ anchor: 100, rule: 'link' });
       expect(f2.action).to.not.have.property('group'); // 11 s after the anchor
+    });
+
+    it('links a value only when the row named by anchorLacks or followerLacks does not hold it there', () => {
+      // a profile removed from a list: in the follower's origin list, not in its new one
+      withRules([{ id: 'removed', anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }],
+        link: [{ anchor: 'action.value.k', follower: 'origin.list[]', followerLacks: 'action.value.list[]' }], windowSec: 10 },
+      { id: 'added', anchor: { action: { item: 'b' } }, followers: [{ action: { item: 'g' } }],
+        link: [{ anchor: 'action.value.list[]', follower: 'action.value.k', anchorLacks: 'origin.list[]' }], windowSec: 10 }]);
+      const g = new ActionGrouper();
+      const a = row(100, 'a', { k: 7 });
+      const kept = row(101, 'f', { list: [7, 8] }, { origin: { list: [7, 8] } });
+      const removed = row(102, 'f', { list: [8] }, { origin: { list: [7, 8] } });
+      const b = row(200, 'b', { list: [8, 9] }, { origin: { list: [8] } });
+      const old = row(201, 'g', { k: 8 });
+      const added = row(202, 'g', { k: 9 });
+      [a, kept, removed, b, old, added].forEach(r => g.group(r));
+      expect(kept.action).to.not.have.property('group');
+      expect(removed.action.group).to.eql({ anchor: 100, rule: 'removed' });
+      expect(old.action).to.not.have.property('group');
+      expect(added.action.group).to.eql({ anchor: 200, rule: 'added' });
+    });
+
+    it('skips a rule whose link pair has a key it does not know or a bad lacks path', () => {
+      const base = { anchor: { action: { item: 'a' } }, followers: [{ action: { item: 'f' } }], windowSec: 10 };
+      withRules([{ followerLack: 'action.value.k' }, { anchorLacks: '' }, { followerLacks: 'a(b)' }, { anchorLacks: 1 }, {}]
+        .map((more, i) => Object.assign({ id: `l${i}`, link: [Object.assign({ anchor: 'action.value.k', follower: 'action.value.k' }, more)] }, base)));
+      expect(new ActionGrouper().config().rules.map(r => r.id)).to.eql(['l4']);
     });
 
     it('joins an adjacent follower only right after the group', () => {
