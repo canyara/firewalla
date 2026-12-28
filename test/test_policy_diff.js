@@ -193,6 +193,13 @@ describe('ruleUpdateDifference', () => {
     expect(ruleUpdateDifference(edit, before, Object.assign({}, edit, { notes: 'kids' }))).to.eql(['notes']);
   });
 
+  it('leaves out shouldDelete, which autoblock revalidation writes', () => {
+    // a stale copy sends shouldDelete 0 back over the "1" the box wrote
+    const before = Object.assign({}, stored, { shouldDelete: '1' });
+    const edit = Object.assign({}, sent, { notes: 'kids', shouldDelete: 0 });
+    expect(ruleUpdateDifference(edit, before, Object.assign({}, before, { notes: 'kids', shouldDelete: '0' }))).to.eql(['notes']);
+  });
+
   it('reads nothing from a request that is no object', () => {
     expect(ruleUpdateDifference(null, stored, stored)).to.eql([]);
   });
