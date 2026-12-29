@@ -136,6 +136,28 @@ describe('ActionOpData.sanitize', () => {
       expect(ActionOpData.forLog(plain)).to.equal(plain);
     }
   });
+  // the pro API route logs a request before its op is normalized
+  it('takes data off an op of any shape, leaving the input', () => {
+    const readable = { id, name };
+    const shapes = [
+      [[{ id, name, data }], [readable]],
+      [[[{ id, name, data }], 's'], [[readable], 's']],
+      [{ id, name, nested: { data } }, readable],
+      [{ id: { data }, name, data: [data] }, { name }],
+    ];
+    for (const [op, expected] of shapes) {
+      const sent = JSON.stringify(op);
+      const msg = { mtype: 'set', data: { item: 'host', op } };
+      expect(ActionOpData.forLog(msg).data.op).to.eql(expected);
+      expect(ActionOpData.forLog({ data: { item: 'batchAction', value: [msg] } }).data.value[0].data.op).to.eql(expected);
+      expect(ActionOpData.forTrace(msg.data).op).to.eql(expected);
+      expect(JSON.stringify(op)).to.equal(sent);
+    }
+  });
+
+  it('sums up no op id that is not a plain value', () => {
+    expect(ActionOpData.summary({ data: { op: { id: { data } } } }).op).to.equal(undefined);
+  });
 });
 
 // the App sends op data only to a box that reports this init feature: an older box writes data.op to Trace.log
