@@ -31,7 +31,14 @@ describe('ActionOpData.errText', () => {
     const err = redisError();
     expect(util.format('%s', 'Record action error', err)).to.include('DYphone'); // what logging the error prints
     const line = util.format('Record action error', ActionOpData.errText(err));
-    expect(line).to.equal("Record action error OOM command not allowed when used memory > 'maxmemory'.");
+    expect(line).to.include("Record action error Error: OOM command not allowed when used memory > 'maxmemory'.");
+    expect(line).to.not.include('DYphone');
+  });
+
+  it('keeps the stack of an Error, which has no command arguments', () => {
+    const text = ActionOpData.errText(redisError());
+    expect(text).to.match(/\n\s+at /);
+    expect(text).to.not.include('DYphone');
   });
 
   it('falls back to the code, and never gives the object', () => {
