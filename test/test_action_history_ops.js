@@ -33,6 +33,12 @@ function row(ts, op, extra = {}) {
 }
 const op1 = (more) => Object.assign({ id: 'op-1', name: 'rules.rule.created', v: 1 }, more);
 const op2 = (more) => Object.assign({ id: 'op-2', name: 'rules.rule.paused', v: 1 }, more);
+// a row with the id the box recorded for it
+const acted = (ts, op, objectId, extra) => {
+  const r = row(ts, op, extra);
+  r.action.objectId = objectId;
+  return r;
+};
 
 describe('ActionHistoryOps.collapse', () => {
   it('collapse keeps one entry per opid with first-row data', () => {
@@ -70,6 +76,32 @@ describe('ActionHistoryOps.collapse', () => {
     const [e] = ActionHistoryOps.collapse([row(T - 20, op1()), row(T - 10, op1())], {});
     expect(e.action.op).to.eql(op1());
     expect(e.action.op).to.not.have.property('data');
+  });
+
+  it('collapse gives the recorded object id of the first row', () => {
+    const rows = [acted(T - 30, op1(), { pid: '112' }), acted(T - 20, op1(), { pid: '113' })];
+    const [e] = ActionHistoryOps.collapse(rows, {});
+    expect(e.objectId).to.eql({ pid: '112' });
+    // the rows read newest first give the same
+    expect(ActionHistoryOps.collapse(rows.slice().reverse(), { reverse: true })[0].objectId).to.eql({ pid: '112' });
+  });
+
+  it('collapse takes the object id from the first row that has one', () => {
+    const rows = [
+      row(T - 40, op1(), { success: false }),
+      acted(T - 30, op1(), {}),
+      acted(T - 20, op1(), { uid: '5', affiliatedUid: '6' }),
+      acted(T - 10, op1(), { uid: '7' }),
+    ];
+    const [e] = ActionHistoryOps.collapse(rows, {});
+    expect(e.objectId).to.eql({ uid: '5', affiliatedUid: '6' });
+    expect(e.ts).to.equal(T - 40);
+    expect(e.action).to.not.have.property('objectId');
+  });
+
+  it('collapse with no object id row gives an entry without one', () => {
+    const [e] = ActionHistoryOps.collapse([row(T - 20, op1()), acted(T - 10, op1(), {})], {});
+    expect(e).to.not.have.property('objectId');
   });
 
   it('collapse counts failed rows', () => {
@@ -234,6 +266,20 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
     expect(p3.nextTs).to.equal(null);
   });
 
+  it('each piece of a split op has the object id of its own rows', async () => {
+    const plugin = new ActionPlugin({});
+    // op-1's rows are more than spanSec apart, so no page reads both
+    const span = ActionHistoryOps.spanSec(new ActionGrouper());
+    const early = T - 3 * span;
+    use([acted(early, op1(), { pid: '112' }), row(T - 10, op1())]);
+    const newer = await plugin.getActionHistory({ op: true, reverse: true, count: 10, ts: T - span, ets: T });
+    expect(newer.actions.map(e => [e.action.op.id, e.opCount])).to.eql([['op-1', 1]]);
+    expect(newer.actions[0]).to.not.have.property('objectId');
+    const older = await plugin.getActionHistory({ op: true, reverse: true, count: 10, ts: early - 10, ets: early + 10 });
+    expect(older.actions.map(e => [e.action.op.id, e.opCount])).to.eql([['op-1', 1]]);
+    expect(older.actions[0].objectId).to.eql({ pid: '112' });
+  });
+
   it('pages cut by the read limit still give each op once, whole', async () => {
     const plugin = new ActionPlugin({});
     // 600 rows 5 s apart, ops of 3 rows; every third op leaves a row untagged
@@ -356,6 +402,7 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
       row(T - 20, null, { appInfo: { eid: 'eid-1', platform: 'ios', operator: { id: 'bg_job' } } }),
       row(T - 10, op2()),
     ];
+    rows[4].action.objectId = { pid: '112' }; // stays in action, the row gets no field of its own
     const parsed = (list) => list.map(r => JSON.parse(JSON.stringify(r)));
     let fake = use(rows);
     let res = await plugin.getActionHistory({ reverse: true, count: 3, ts: T - 1000, ets: T });
