@@ -395,7 +395,7 @@ class netBot extends ControllerBot {
           ts: Date.now() / 1000
         };
         await gs.enqueueOpToMsp(op).catch((err) => {
-          log.error("Failed to enqueue op to msp", err);
+          log.error("Failed to enqueue op to msp", ActionOpData.errText(err));
         });
       }
     }
@@ -4633,7 +4633,7 @@ class netBot extends ControllerBot {
                 if (gs && fc.isFeatureOn(Constants.FEATURE_MSP_SYNC_OPS)) {
                   const op = Object.assign({response: result}, msg);
                   await gs.enqueueOpToMsp(op).catch((err) => {
-                    log.error("Failed to enqueue op to msp", err);
+                    log.error("Failed to enqueue op to msp", ActionOpData.errText(err));
                   });
                 }
               }
@@ -4678,7 +4678,7 @@ class netBot extends ControllerBot {
                   if (gs && fc.isFeatureOn(Constants.FEATURE_MSP_SYNC_OPS)) {
                     const op = Object.assign({response: result}, msg);
                     await gs.enqueueOpToMsp(op).catch((err) => {
-                      log.error("Failed to enqueue op to msp", err);
+                      log.error("Failed to enqueue op to msp", ActionOpData.errText(err));
                     });
                   }
                 }
@@ -4698,7 +4698,7 @@ class netBot extends ControllerBot {
           }
         }
       } catch(err) {
-        log.error('Error process message', err)
+        log.error('Error process message', ActionOpData.errText(err))
         return this.simpleTxData(msg, {}, err, cloudOptions);
       }
     } else {
@@ -4750,7 +4750,7 @@ class netBot extends ControllerBot {
         result = await this.msgHandlerAsync(gid, copyRawmsg);
       } catch (err) {
         error = err;
-        log.info(`batch handler error`, ActionOpData.forLog(obj), err);
+        log.info(`batch handler error`, ActionOpData.forLog(obj), ActionOpData.errText(err));
       }
       results.push({
         msg: obj,

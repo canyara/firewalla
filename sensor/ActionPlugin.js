@@ -16,6 +16,7 @@
 
 const log = require('../net2/logger.js')(__filename);
 const _ = require('lodash');
+const ActionOpData = require('../lib/ActionOpData.js');
 const { difference, redactLog, redactPair, requestRefIds, getPreferredName, alarmRef } = require('../util/util.js');
 const extensionManager = require('../sensor/ExtensionManager.js');
 const Sensor = require('./Sensor.js').Sensor;
@@ -65,7 +66,7 @@ class ActionPlugin extends Sensor {
         const ts = Date.now() / 1000;
         await this.recordAction(Object.assign({ ts, target }, action));
       } catch (e) {
-        log.warn('Record action error', e);
+        log.warn('Record action error', ActionOpData.errText(e));
       }
     })
   }
@@ -128,7 +129,7 @@ class ActionPlugin extends Sensor {
       }
       return result;
     } catch (e) {
-      log.warn('Get action history error', e);
+      log.warn('Get action history error', ActionOpData.errText(e));
       return null;
     }
   }
