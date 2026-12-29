@@ -115,6 +115,20 @@ describe('ActionHistoryOps.collapse', () => {
     expect(e.opFailed).to.equal(2);
   });
 
+  it('collapse gives each name under one op id its own entry', () => {
+    const other = op1({ name: 'rules.rule.paused' });
+    const rows = [
+      row(T - 30, op1({ data: { device } })),
+      acted(T - 20, other, { pid: '113' }),
+      row(T - 10, op1()),
+    ];
+    const entries = ActionHistoryOps.collapse(rows, {});
+    expect(entries.map(e => [e.action.op.name, e.opCount, e.firstTs, e.lastTs]))
+      .to.eql([['rules.rule.paused', 1, T - 20, T - 20], ['rules.rule.created', 2, T - 30, T - 10]]);
+    expect(entries[0].action.op).to.not.have.property('data');
+    expect(entries[1]).to.not.have.property('objectId');
+  });
+
   it('collapse drops rows without op name', () => {
     const rows = [
       row(T - 50),
@@ -364,6 +378,25 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
     expect(Number(min)).to.equal(T - 100);
     expect(Number(max)).to.equal(T - 20);
     expect(span).to.be.above(0);
+  });
+
+  it('opid returns only the rows with the first name under that id', async () => {
+    const plugin = new ActionPlugin({});
+    const other = op1({ name: 'rules.rule.paused' });
+    use([row(T - 50, { id: 'op-1' }), row(T - 40, op1()), row(T - 30, other), row(T - 20, op1()), row(T - 10, other)]);
+    const res = await plugin.getActionHistory({ opid: 'op-1', ts: T - 50, ets: T });
+    expect(res.actions.map(r => r.ts)).to.eql([T - 40, T - 20]);
+    expect(res.count).to.equal(2);
+    // the second entry's own range starts at its own first row
+    const second = await plugin.getActionHistory({ opid: 'op-1', ts: T - 30, ets: T - 10 });
+    expect(second.actions.map(r => r.ts)).to.eql([T - 30, T - 10]);
+  });
+
+  it('opid with no named row in the range returns the rows of that id', async () => {
+    const plugin = new ActionPlugin({});
+    use([row(T - 20, { id: 'op-1' }), row(T - 10, { id: 'op-1' })]);
+    const res = await plugin.getActionHistory({ opid: 'op-1', ts: T - 20, ets: T - 10 });
+    expect(res.actions.map(r => r.ts)).to.eql([T - 20, T - 10]);
   });
 
   it('opid with ts and ets finds the op behind a busy window', async () => {

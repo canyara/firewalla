@@ -164,7 +164,8 @@ class ActionPlugin extends Sensor {
     return { count: entries.length, actions: entries, nextTs, opCollapsed: true };
   }
 
-  // the rows of one op, oldest first, never the whole history. The App sends the entry's firstTs and lastTs as ts
+  // the rows of one op, oldest first, never the whole history. An op is its id and name, as in the collapsed
+  // entries: the name is that of the oldest named row read. The App sends the entry's firstTs and lastTs as ts
   // and ets: exactly that range is read, so rows before the op cannot use up the limit. Given less, the read goes
   // SPAN_SEC beyond what it has
   async getOpRows(opid, options, now, keep) {
@@ -183,7 +184,10 @@ class ActionPlugin extends Sensor {
     const results = await rclient.zrangebyscoreAsync(key, min, max, "LIMIT", 0, MAX_OPID_ROWS) || [];
     const actions = results.filter(str => str.includes(JSON.stringify(opid))).map(str => this.stringToJSON(str)).filter(x => !!x)
       .filter(r => _.get(r, 'action.op.id') === opid).filter(keep);
-    return { count: actions.length, actions, nextTs: null };
+    const nameOf = (r) => _.get(r, 'action.op.name') || '';
+    const name = actions.map(nameOf).find(Boolean) || '';
+    const own = actions.filter(r => nameOf(r) === name);
+    return { count: own.length, actions: own, nextTs: null };
   }
 
   async recordAction(action) {
