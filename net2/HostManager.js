@@ -57,6 +57,7 @@ const sensorLoader = require('../sensor/SensorLoader.js');
 const { countUniqueDests, countUniqueDestFields, effectiveBlockStatsSettings } = require('../sensor/BlockStatsFilter.js');
 
 const AlarmManager2 = require('../alarm/AlarmManager2.js');
+const ActionOpData = require('../lib/ActionOpData.js');
 const alarmManager2 = new AlarmManager2();
 
 const PolicyManager2 = require('../alarm/PolicyManager2.js');
@@ -372,7 +373,8 @@ module.exports = class HostManager extends Monitorable {
       archiveAlarm: true,
       alarmMoreItems: true,
       ignoreAlarm: true,
-      reportAlarm: true
+      reportAlarm: true,
+      [ActionOpData.APP_FEATURE]: true
     }
 
     json.runtimeFeatures = fc.getFeatures()

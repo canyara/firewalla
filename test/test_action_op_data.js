@@ -137,3 +137,22 @@ describe('ActionOpData.sanitize', () => {
     }
   });
 });
+
+// the App sends op data only to a box that reports this init feature: an older box writes data.op to Trace.log
+// and keeps it in the action history as it came
+describe('ActionOpData init feature', () => {
+  const fs = require('fs');
+  const path = require('path');
+
+  it('is named actionOpData, the key the App reads', () => {
+    expect(ActionOpData.APP_FEATURE).to.equal('actionOpData');
+  });
+
+  it('is reported among the init features', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../net2/HostManager.js'), 'utf8');
+    const features = src.match(/json\.features = \{[^}]*\}/);
+    expect(features, 'json.features in basicDataForInit').to.not.equal(null);
+    expect(features[0]).to.include('[ActionOpData.APP_FEATURE]: true');
+    expect(src).to.match(/const ActionOpData = require\('\.\.\/lib\/ActionOpData\.js'\)/);
+  });
+});
