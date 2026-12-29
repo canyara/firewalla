@@ -409,6 +409,28 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
     expect(res.actions.map(r => r.ts)).to.eql([T + 1, T + 5, T + 9]);
   });
 
+  it('opid says where to read on when the row limit cuts the range', async () => {
+    const plugin = new ActionPlugin({});
+    // 5200 other rows between the op's first and last row, more than one read takes
+    const busy = _.range(5200).map(i => row(T + 1 + i, i % 2 ? op2() : null));
+    use([row(T, op1({ data: { device } })), ...busy, row(T + 6000, op1())]);
+    const cut = await plugin.getActionHistory({ opid: 'op-1', ts: T, ets: T + 6000 });
+    expect(cut.actions.map(r => r.ts)).to.eql([T]);
+    expect(cut.nextTs).to.equal(T + 4999); // the last row read
+    const rest = await plugin.getActionHistory({ opid: 'op-1', ts: cut.nextTs, ets: T + 6000 });
+    expect(rest.actions.map(r => r.ts)).to.eql([T + 6000]);
+    expect(rest.nextTs).to.equal(null);
+  });
+
+  it('opid under the row limit gives no nextTs', async () => {
+    const plugin = new ActionPlugin({});
+    const busy = _.range(4997).map(i => row(T + 1 + i));
+    use([row(T, op1()), ...busy, row(T + 6000, op1())]); // 4999 rows
+    const res = await plugin.getActionHistory({ opid: 'op-1', ts: T, ets: T + 6000 });
+    expect(res.actions.map(r => r.ts)).to.eql([T, T + 6000]);
+    expect(res.nextTs).to.equal(null);
+  });
+
   it('opid without ts and ets reads SPAN_SEC around now', async () => {
     const plugin = new ActionPlugin({});
     const span = ActionHistoryOps.SPAN_SEC;
