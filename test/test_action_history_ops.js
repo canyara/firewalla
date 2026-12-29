@@ -17,7 +17,6 @@
 const expect = require('chai').expect;
 const _ = require('lodash');
 const ActionHistoryOps = require('../lib/ActionHistoryOps.js');
-const ActionGrouper = require('../lib/ActionGrouper.js');
 const ActionPlugin = require('../sensor/ActionPlugin.js');
 const rclient = require('../util/redis_manager').getRedisClient();
 
@@ -131,13 +130,9 @@ describe('ActionHistoryOps.collapse', () => {
   });
 });
 
-describe('ActionHistoryOps.spanSec', () => {
-  it('is the longest activity window', () => {
-    // from the grouper's own table, so a box with its own grouping config passes too
-    const grouper = new ActionGrouper();
-    const table = grouper.config().activity.maxSec;
-    const longest = Math.max(grouper.maxSec('default'), ..._.values(table).filter(v => Number.isFinite(v) && v > 0));
-    expect(ActionHistoryOps.spanSec(grouper)).to.equal(longest);
+describe('ActionHistoryOps.SPAN_SEC', () => {
+  it('is 40 minutes, the longest adoption flow', () => {
+    expect(ActionHistoryOps.SPAN_SEC).to.equal(2400);
   });
 });
 
@@ -268,8 +263,8 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
 
   it('each piece of a split op has the object id of its own rows', async () => {
     const plugin = new ActionPlugin({});
-    // op-1's rows are more than spanSec apart, so no page reads both
-    const span = ActionHistoryOps.spanSec(new ActionGrouper());
+    // op-1's rows are more than SPAN_SEC apart, so no page reads both
+    const span = ActionHistoryOps.SPAN_SEC;
     const early = T - 3 * span;
     use([acted(early, op1(), { pid: '112' }), row(T - 10, op1())]);
     const newer = await plugin.getActionHistory({ op: true, reverse: true, count: 10, ts: T - span, ets: T });
@@ -346,7 +341,7 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
 
   it('opid returns all rows of one op', async () => {
     const plugin = new ActionPlugin({});
-    const span = ActionHistoryOps.spanSec(new ActionGrouper());
+    const span = ActionHistoryOps.SPAN_SEC;
     const rows = [
       row(T - 100000, op1()), // the same id long before, outside the read
       row(T - 100, op1({ data: { device } })),
@@ -381,9 +376,9 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
     expect(res.actions.map(r => r.ts)).to.eql([T + 1, T + 5, T + 9]);
   });
 
-  it('opid without ts and ets reads spanSec around now', async () => {
+  it('opid without ts and ets reads SPAN_SEC around now', async () => {
     const plugin = new ActionPlugin({});
-    const span = ActionHistoryOps.spanSec(new ActionGrouper());
+    const span = ActionHistoryOps.SPAN_SEC;
     const now = Math.round(Date.now()) / 1000;
     const fake = use([row(now - span - 100, op1()), row(now - 300, op1()), row(now - 200, op1()), row(now - 100, op2())]);
     const res = await plugin.getActionHistory({ opid: 'op-1' });
@@ -419,5 +414,46 @@ describe('ActionPlugin.getActionHistory with op and opid', () => {
     fake = use([]);
     res = await plugin.getActionHistory({ ts: T - 1000, ets: T });
     expect(res).to.eql({ count: 0, actions: [], nextTs: null });
+  });
+});
+
+describe('ActionPlugin.recordAction', () => {
+  let saved;
+  beforeEach(() => { saved = _.pick(rclient, ['zrevrangeAsync', 'zrevrangebyscoreAsync', 'zaddAsync']) });
+  afterEach(() => { Object.assign(rclient, saved) });
+
+  it('stores a row with no group key, also after an earlier row of the same op', async () => {
+    const stored = [];
+    rclient.zrevrangeAsync = async () => [];
+    rclient.zrevrangebyscoreAsync = async () => [];
+    rclient.zaddAsync = async (key, ts, str) => { stored.push(JSON.parse(str)) };
+    const plugin = new ActionPlugin({});
+    plugin.addRefs = async () => {};
+    await plugin.recordAction(row(T - 2, op1()));
+    await plugin.recordAction(row(T - 1, op1()));
+    expect(stored.map(r => r.ts)).to.eql([T - 2, T - 1]);
+    for (const r of stored) expect(r.action).to.have.all.keys('item', 'mtype', 'value', 'op');
+  });
+});
+
+describe('ActionPlugin.getActionHistory with rows stored with a group key', () => {
+  let saved;
+  beforeEach(() => { saved = _.pick(rclient, ['zrangebyscoreAsync', 'zrevrangebyscoreAsync']) });
+  afterEach(() => { Object.assign(rclient, saved) });
+
+  it('returns them unchanged, raw and collapsed by op', async () => {
+    const grouped = (ts, op) => {
+      const r = row(ts, op);
+      r.action.group = { anchor: T - 20, rule: 'op' };
+      return r;
+    };
+    const rows = [grouped(T - 20, op1()), grouped(T - 10, op1())];
+    Object.assign(rclient, fakeHistory(rows));
+    const plugin = new ActionPlugin({});
+    const raw = await plugin.getActionHistory({ ts: T - 100, ets: T });
+    expect(raw.actions).to.eql(rows);
+    const ops = await plugin.getActionHistory({ op: true, ts: T - 100, ets: T });
+    expect(ops.actions.map(e => [e.action.op.id, e.opCount])).to.eql([['op-1', 2]]);
+    expect(ops.actions[0].action.group).to.eql({ anchor: T - 20, rule: 'op' });
   });
 });

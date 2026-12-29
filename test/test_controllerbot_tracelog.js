@@ -226,10 +226,10 @@ describe('Test ControllerBot.recordTracelog refs', function () {
   });
   after(() => { sem.emitEvent = originalEmit; });
 
-  it('keeps only the activity fields grouping needs, and drops group fields a request carried', async () => {
+  it('keeps only the activity fields the history row needs', async () => {
     const bot = Object.create(ControllerBot.prototype);
     const msg = { id: 'tracelog-test-activity', mtype: 'cmd', target: '0.0.0.0', appInfo,
-      data: { item: 'activity:begin', group: { anchor: 1 }, automatic: true,
+      data: { item: 'activity:begin',
         value: { activityId: 'a1', kind: 'import', selected: ['rules'], from: { name: 'Home Gold', model: 'gold', version: '1.990', mac: 'AA:BB:CC:DD:EE:FF' } } } };
     events = [];
     await bot.recordTracelog(msg, { code: 200 });

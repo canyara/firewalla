@@ -22,7 +22,6 @@ const Sensor = require('./Sensor.js').Sensor;
 const key = "action:history";
 const rclient = require('../util/redis_manager').getRedisClient();
 const sem = require('./SensorEventManager.js').getInstance();
-const ActionGrouper = require('../lib/ActionGrouper.js');
 const ActionHistoryOps = require('../lib/ActionHistoryOps.js');
 
 const DEFAULT_RECENT = 24 * 3600; // seconds
@@ -30,7 +29,7 @@ const DEFAULT_RECENT = 24 * 3600; // seconds
 const OP_ROWS_PER_ENTRY = 4;
 const MIN_OP_ROWS = 200;
 const MAX_OP_ROWS = 2000;
-const MAX_OPID_ROWS = 5000; // one op's rows and spanSec around them
+const MAX_OPID_ROWS = 5000; // one op's rows and SPAN_SEC around them
 
 
 // action.autoTriggered
@@ -134,17 +133,11 @@ class ActionPlugin extends Sensor {
     }
   }
 
-  // how far apart the rows of one op can be
-  opSpanSec() {
-    if (!this.grouper && !this.queryGrouper) this.queryGrouper = new ActionGrouper();
-    return ActionHistoryOps.spanSec(this.grouper || this.queryGrouper);
-  }
-
   // one entry per op whose newest row is in (ts, ets]. The page's rows are read up to a limit as before, then
-  // spanSec beyond them both ways for the op's other rows: an op whose newest row is past the page is left to
+  // SPAN_SEC beyond them both ways for the op's other rows: an op whose newest row is past the page is left to
   // that page. Three range reads per call, none per row or per op
   async getOps({ ts, ets, count, reverse }, now, keep) {
-    const span = this.opSpanSec();
+    const span = ActionHistoryOps.SPAN_SEC;
     const lo = Number(ts) || -Infinity;
     const hi = Number.isFinite(Number(ets)) ? Number(ets) : now;
     const n = Math.max(1, Math.floor(Number(count)) || 1);
@@ -159,7 +152,7 @@ class ActionPlugin extends Sensor {
     // it: up to MAX_OP_ROWS rows. Below finds the older rows of the page's ops: up to the page read's limit, an op
     // there may show fewer rows, never another op's. The page read has the row at a cut edge, not the one at lo.
     // An op can still come on two pages, with part of its rows each time, when more than MAX_OP_ROWS rows lie
-    // above the page before its newest row, or when its rows are more than spanSec apart
+    // above the page before its newest row, or when its rows are more than SPAN_SEC apart
     const [above, below] = await Promise.all([
       rclient.zrangebyscoreAsync(key, `(${high}`, high + span, "LIMIT", 0, MAX_OP_ROWS),
       low === -Infinity ? [] : rclient.zrevrangebyscoreAsync(key, truncated && reverse ? `(${low}` : low, low - span, "LIMIT", 0, limit),
@@ -173,7 +166,7 @@ class ActionPlugin extends Sensor {
 
   // the rows of one op, oldest first, never the whole history. The App sends the entry's firstTs and lastTs as ts
   // and ets: exactly that range is read, so rows before the op cannot use up the limit. Given less, the read goes
-  // spanSec beyond what it has
+  // SPAN_SEC beyond what it has
   async getOpRows(opid, options, now, keep) {
     const given = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
     let min, max;
@@ -181,7 +174,7 @@ class ActionPlugin extends Sensor {
       min = Math.min(Number(options.ts), Number(options.ets));
       max = Math.max(Number(options.ts), Number(options.ets));
     } else {
-      const span = this.opSpanSec();
+      const span = ActionHistoryOps.SPAN_SEC;
       const hi = given(options.ets) ? Number(options.ets) : now;
       const lo = given(options.ts) ? Math.min(Number(options.ts), hi) : hi;
       min = lo - span;
@@ -197,8 +190,7 @@ class ActionPlugin extends Sensor {
     if (_.get(action, 'appInfo.operator.id') === 'bg_job') return; // skip bg_job action
     // every record gets its own millisecond: get actionHistory pages on ts, records sharing one fall between pages
     if (!this.lastTsLoaded) this.lastTsLoaded = rclient.zrevrangeAsync(key, 0, 0, 'WITHSCORES').then(r => Number(r && r[1]) || 0).catch(() => 0);
-    if (!this.grouperLoaded) this.grouperLoaded = this.loadGrouper();
-    const [loadedTs] = await Promise.all([this.lastTsLoaded, this.grouperLoaded]);
+    const loadedTs = await this.lastTsLoaded;
     const lastTs = Math.max(loadedTs, this.lastTs || 0);
     // no await from here to the claim, concurrent saves each get their own
     let ts = Number(action.ts);
@@ -218,24 +210,8 @@ class ActionPlugin extends Sensor {
         : difference(_.pick(newValue, keys), _.pick(action.origin, keys));
       if (diff.length) action.diff = diff;
     }
-    // rows are grouped in ts order, before the first await after the ts is claimed
-    try { this.grouper.group(action) } catch (err) { log.warn('Failed to group action', action.id, err.message) }
-
     await this.addRefs([action]).catch(err => log.warn('Failed to read objects of action', action.id, err.message));
     await rclient.zaddAsync(key, ts, JSON.stringify(this.redactRecord(action)))
-  }
-
-  // the groups still open when FireApi starts are rebuilt from the rows saved before
-  async loadGrouper() {
-    this.grouper = new ActionGrouper();
-    try {
-      const since = Date.now() / 1000 - this.grouper.lookbackSec();
-      // the newest rows, so a cut drops the oldest ones: an end is never lost while its begin is kept
-      const rows = await rclient.zrevrangebyscoreAsync(key, '+inf', since, 'LIMIT', 0, 5000);
-      this.grouper.load(rows.reverse().map(r => this.stringToJSON(r)).filter(Boolean));
-    } catch (err) {
-      log.warn('Failed to load recent actions for grouping', err.message);
-    }
   }
 
   // secrets masked only after the diff is taken, before and after together so a changed one still shows as changed
