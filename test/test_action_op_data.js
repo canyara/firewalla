@@ -156,3 +156,34 @@ describe('ActionOpData init feature', () => {
     expect(src).to.match(/const ActionOpData = require\('\.\.\/lib\/ActionOpData\.js'\)/);
   });
 });
+
+// the log and trace lines a request with an op reaches
+describe('ActionOpData at the sync queue, trace publish and group message log lines', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const source = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  const data = { device: { name: 'DYphone' } };
+  const op = { id: 'op-1', name: 'rules.rule.created', v: 1, data };
+
+  it('sums up a queued request as mtype, item and op id', () => {
+    const msg = { mtype: 'set', data: { item: 'host', value: {}, op }, response: { code: 200, data: [{ msg: { data: { op } } }] } };
+    expect(ActionOpData.summary(msg)).to.eql({ mtype: 'set', item: 'host', op: 'op-1' });
+    expect(ActionOpData.summary({ mtype: 'cmd', data: { item: 'ping' } })).to.eql({ mtype: 'cmd', item: 'ping', op: undefined });
+    expect(ActionOpData.summary(undefined)).to.eql({ mtype: undefined, item: undefined, op: undefined });
+  });
+
+  it('logs only that sum when a request is queued for MSP', () => {
+    const lines = source('sensor/GuardianSensor.js').split('\n').filter(l => l.includes('admin status is on, enqueue op'));
+    expect(lines.map(l => l.trim())).to.eql(['log.debug("enqueueOpToMsp: admin status is on, enqueue op", ActionOpData.summary(op));']);
+  });
+
+  it('publishes the trace record without op data', () => {
+    const lines = source('lib/ControllerBot.js').split('\n').filter(l => l.includes('publish(Message.MSG_TRACE'));
+    expect(lines.map(l => l.trim())).to.eql(['pclient.publish(Message.MSG_TRACE, JSON.stringify(redactLog(Object.assign({}, a, { action: ActionOpData.forTrace(a.action) }))));']);
+  });
+
+  it('logs only the mtype of a group message it cannot handle', () => {
+    const lines = source('lib/ControllerBot.js').split('\n').filter(l => l.includes('Invalid error message'));
+    expect(lines.map(l => l.trim())).to.eql(['log.error("Invalid error message:", ri && ri.mtype);']);
+  });
+});
