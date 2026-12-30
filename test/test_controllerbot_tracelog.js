@@ -28,8 +28,11 @@ const ActionOp = require('../lib/ActionOp.js');
 // Trace() is captured through the module boundary, the RecordAction event through sem, so the
 // split recordTracelog makes between the two sinks can be asserted (#9465)
 const traced = [];
+const errors = [];
+const nop = () => {};
 const ControllerBot = proxyquire('../lib/ControllerBot.js', {
-  '../util/audit.js': (mtype, item, target, tracelog) => traced.push({ mtype, item, target, tracelog })
+  '../util/audit.js': (mtype, item, target, tracelog) => traced.push({ mtype, item, target, tracelog }),
+  '../net2/logger.js': () => ({ error: (...args) => errors.push(args), warn: nop, info: nop, debug: nop, verbose: nop, silly: nop })
 });
 
 describe('Test ControllerBot.recordTracelog msp.data', function () {
@@ -492,6 +495,27 @@ describe('Test ControllerBot.recordTracelog get', function () {
   it('records no get vpnreset without a named op', async () => {
     for (const extra of [{}, { op: { id: 'eid-1' } }, { op: { id: 'eid-1', name: '' } }, { op: 'eid-1' }])
       expect(await record('vpnreset', extra), JSON.stringify(extra)).to.have.lengthOf(0);
+  });
+
+  it('logs only the request item when recording a get fails', async () => {
+    const msg = { id: 'tracelog-test-get-fail', mtype: 'get', target: '0.0.0.0', appInfo,
+      data: { item: 'vpnreset', value: {}, op } };
+    const bot = Object.create(ControllerBot.prototype);
+    bot.noteRecordedGet(msg);
+    msg.data.item = 'device';
+    const emit = sem.emitEvent;
+    sem.emitEvent = () => { throw new Error('emit failed'); };
+    errors.length = 0;
+    try {
+      await bot.recordTracelog(msg, { code: 200, data: { ovpnfile: 'sample-profile-text', password: 'sample-phrase' } });
+    } finally {
+      sem.emitEvent = emit;
+    }
+    const logged = require('util').inspect(errors, { depth: Infinity });
+    expect(errors).to.have.lengthOf(1);
+    expect(logged).to.include('emit failed').and.include('vpnreset');
+    expect(logged).to.not.include('sample-profile-text');
+    expect(logged).to.not.include('sample-phrase');
   });
 
   it('records no other get', async () => {
