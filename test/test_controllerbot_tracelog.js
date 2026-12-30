@@ -471,9 +471,9 @@ describe('Test ControllerBot.recordTracelog get', function () {
   after(() => { sem.emitEvent = originalEmit; });
 
   // netbot notes a get before running it, the vpnreset handler then renames the request's item
-  const record = async (item) => {
+  const record = async (item, extra = { op }) => {
     const msg = { id: `tracelog-test-get-${item}`, mtype: 'get', target: '0.0.0.0', appInfo,
-      data: ActionOp.normalize({ item, value: {}, op }) };
+      data: ActionOp.normalize(Object.assign({ item, value: {} }, extra)) };
     const bot = Object.create(ControllerBot.prototype);
     events = [];
     bot.noteRecordedGet(msg);
@@ -487,6 +487,11 @@ describe('Test ControllerBot.recordTracelog get', function () {
     expect(actions).to.have.lengthOf(1);
     expect(actions[0].action).to.deep.equal({ mtype: 'get', item: 'vpnreset', value: {}, op });
     expect(actions[0].success).to.equal(true);
+  });
+
+  it('records no get vpnreset without a named op', async () => {
+    for (const extra of [{}, { op: { id: 'eid-1' } }, { op: { id: 'eid-1', name: '' } }, { op: 'eid-1' }])
+      expect(await record('vpnreset', extra), JSON.stringify(extra)).to.have.lengthOf(0);
   });
 
   it('records no other get', async () => {
