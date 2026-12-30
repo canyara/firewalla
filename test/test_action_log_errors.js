@@ -18,6 +18,7 @@ const expect = require('chai').expect;
 const fs = require('fs');
 const path = require('path');
 const util = require('util');
+const proxyquire = require('proxyquire').noCallThru();
 const ActionOpData = require('../lib/ActionOpData.js');
 
 describe('ActionOpData.errText', () => {
@@ -47,6 +48,34 @@ describe('ActionOpData.errText', () => {
     expect(ActionOpData.errText('timeout')).to.equal('timeout');
     for (const err of [undefined, null, {}, { args: ['DYphone'] }])
       expect(ActionOpData.errText(err)).to.equal('unknown error');
+  });
+});
+
+describe('ControllerBot.recordTracelog failure', () => {
+  const errors = [];
+  const nop = () => {};
+  const client = { get: nop, getAsync: async () => null, delAsync: async () => {} };
+  const ControllerBot = proxyquire('../lib/ControllerBot.js', {
+    '../net2/logger.js': () => ({ error: (...args) => errors.push(args), warn: nop, info: nop, debug: nop }),
+    '../util/audit.js': nop,
+    '../util/redis_manager.js': { getRedisClient: () => client, getPublishClient: () => client },
+    '../sensor/SensorEventManager.js': { getInstance: () => ({ emitEvent: () => { throw new Error('emit failed'); } }) },
+    '../net2/Firewalla.js': {},
+    '../net2/Message.js': {},
+    '../net2/Constants.js': {},
+    '../util/util.js': {},
+    './ActionObjectId.js': { of: nop },
+  });
+
+  it('logs only mtype, item and op id of the request', async () => {
+    const msg = { id: 'm1', mtype: 'cmd', target: '0.0.0.0', appInfo: { eid: 'e1' },
+      data: { item: 'vpnProfile:get', value: { content: 'SECRET' }, op: { id: 'op1', name: 'vpn' } } };
+    await Object.create(ControllerBot.prototype).recordTracelog(msg, { code: 200, data: { ovpnfile: 'SECRET' } });
+    expect(errors).to.have.lengthOf(1);
+    expect(util.inspect(errors, { depth: Infinity })).to.not.include('SECRET');
+    expect(errors[0][0]).to.equal('RecordTracelog error');
+    expect(errors[0][1]).to.include('emit failed');
+    expect(errors[0].slice(2)).to.eql([{ mtype: 'cmd', item: 'vpnProfile:get', op: 'op1' }]);
   });
 });
 
