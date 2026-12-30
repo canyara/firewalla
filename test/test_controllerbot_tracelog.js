@@ -457,3 +457,40 @@ describe('Test ControllerBot.recordTracelog op data', function () {
     expect(traced[0].tracelog.action.op).to.deep.equal({ id: 'eid-1', name: 'rules.rule.created', v: 1 });
   });
 });
+
+describe('Test ControllerBot.recordTracelog get', function () {
+  const appInfo = { eid: 'test-eid', appID: 'test-app', platform: 'ios', version: '1' };
+  const op = { id: 'eid-1', name: 'vpn.openvpn.reset', v: 1 };
+  let events;
+  let originalEmit;
+
+  before(() => {
+    originalEmit = sem.emitEvent;
+    sem.emitEvent = (event) => { events.push(event); };
+  });
+  after(() => { sem.emitEvent = originalEmit; });
+
+  // netbot notes a get before running it, the vpnreset handler then renames the request's item
+  const record = async (item) => {
+    const msg = { id: `tracelog-test-get-${item}`, mtype: 'get', target: '0.0.0.0', appInfo,
+      data: ActionOp.normalize({ item, value: {}, op }) };
+    const bot = Object.create(ControllerBot.prototype);
+    events = [];
+    bot.noteRecordedGet(msg);
+    if (item === 'vpnreset') msg.data.item = 'device';
+    await bot.recordTracelog(msg, { code: 200 });
+    return events.filter(e => e.type === 'RecordAction').map(e => e.action);
+  };
+
+  it('records get vpnreset with its op in action:history', async () => {
+    const actions = await record('vpnreset');
+    expect(actions).to.have.lengthOf(1);
+    expect(actions[0].action).to.deep.equal({ mtype: 'get', item: 'vpnreset', value: {}, op });
+    expect(actions[0].success).to.equal(true);
+  });
+
+  it('records no other get', async () => {
+    for (const item of ['vpn', 'device', 'host', 'policy', 'flows', 'shadowsocksResetConfig'])
+      expect(await record(item), item).to.have.lengthOf(0);
+  });
+});
