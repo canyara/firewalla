@@ -160,6 +160,13 @@ describe('ActionHistoryOps.collapse', () => {
     expect(e).to.not.have.property('end');
   });
 
+  it('collapse gives no end to an op that is no flow but holds an activity:end row', () => {
+    const rows = [row(T - 20, op1({ data: { device } })), marker(T - 10, op1(), 'activity:end', { result: 'failed' })];
+    const [e] = ActionHistoryOps.collapse(rows, {});
+    expect(e.opCount).to.equal(2);
+    expect(e).to.not.have.property('end');
+  });
+
   it('collapse drops rows without op name', () => {
     const rows = [
       row(T - 50),
