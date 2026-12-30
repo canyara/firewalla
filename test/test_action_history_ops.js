@@ -129,6 +129,37 @@ describe('ActionHistoryOps.collapse', () => {
     expect(entries[1]).to.not.have.property('objectId');
   });
 
+  // a long flow's marker row
+  const marker = (ts, op, item, value) => {
+    const r = row(ts, op);
+    r.action = { item, mtype: 'cmd', value: Object.assign({ activityId: 'a-1', kind: 'import' }, value), op };
+    return r;
+  };
+  const flow = (more) => Object.assign({ id: 'op-3', name: 'activity.import', v: 1 }, more);
+
+  it('collapse gives a finished flow the result of its end marker', () => {
+    const rows = [marker(T - 30, flow(), 'activity:begin'), row(T - 20, flow()), marker(T - 10, flow(), 'activity:end', { result: 'success' })];
+    const [e] = ActionHistoryOps.collapse(rows, {});
+    expect(e.end).to.eql({ result: 'success' });
+    expect(e.action).to.eql(Object.assign({}, rows[0].action, { op: flow() }));
+  });
+
+  it('collapse keeps the failed parts of an end marker as stored', () => {
+    const failed = { items: ['groups'], total: 1 };
+    const rows = [marker(T - 30, flow(), 'activity:begin'), marker(T - 10, flow(), 'activity:end', { result: 'success', failed })];
+    expect(ActionHistoryOps.collapse(rows, { reverse: true })[0].end).to.eql({ result: 'success', failed });
+  });
+
+  it('collapse gives a flow without an end marker no end', () => {
+    const [e] = ActionHistoryOps.collapse([marker(T - 30, flow(), 'activity:begin'), row(T - 20, flow())], {});
+    expect(e).to.not.have.property('end');
+  });
+
+  it('collapse gives an op that is no flow no end', () => {
+    const [e] = ActionHistoryOps.collapse([row(T - 20, op1({ data: { device } })), row(T - 10, op1())], {});
+    expect(e).to.not.have.property('end');
+  });
+
   it('collapse drops rows without op name', () => {
     const rows = [
       row(T - 50),
