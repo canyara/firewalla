@@ -518,6 +518,22 @@ describe('Test ControllerBot.recordTracelog get', function () {
     expect(logged).to.not.include('sample-phrase');
   });
 
+  it('records no later get on a request object reused after a vpnreset', async () => {
+    const msg = { id: 'tracelog-test-get-reused', mtype: 'get', target: '0.0.0.0', appInfo,
+      data: ActionOp.normalize({ item: 'vpnreset', value: {}, op }) };
+    const bot = Object.create(ControllerBot.prototype);
+    bot.noteRecordedGet(msg);
+    msg.data.item = 'device';
+    events = [];
+    await bot.recordTracelog(msg, { code: 200 });
+    expect(events.filter(e => e.type === 'RecordAction')).to.have.lengthOf(1);
+    // a stream hands the same object back with the next get
+    events = [];
+    bot.noteRecordedGet(msg);
+    await bot.recordTracelog(msg, { code: 500 });
+    expect(events.filter(e => e.type === 'RecordAction')).to.have.lengthOf(0);
+  });
+
   it('records no other get', async () => {
     for (const item of ['vpn', 'device', 'host', 'policy', 'flows', 'shadowsocksResetConfig'])
       expect(await record(item), item).to.have.lengthOf(0);

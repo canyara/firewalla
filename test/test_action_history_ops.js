@@ -150,6 +150,31 @@ describe('ActionHistoryOps.collapse', () => {
     expect(ActionHistoryOps.collapse(rows, { reverse: true })[0].end).to.eql({ result: 'success', failed });
   });
 
+  it('collapse takes no end from a failed or non-cmd end marker', () => {
+    const failedRow = marker(T - 10, flow(), 'activity:end', { result: 'success' });
+    failedRow.success = false;
+    const setRow = marker(T - 10, flow(), 'activity:end', { result: 'success' });
+    setRow.action.mtype = 'set';
+    for (const end of [failedRow, setRow]) {
+      const [e] = ActionHistoryOps.collapse([marker(T - 30, flow(), 'activity:begin'), end], {});
+      expect(e, JSON.stringify(end)).to.not.have.property('end');
+    }
+  });
+
+  it('collapse takes no end from a marker whose result is not a string', () => {
+    for (const result of [null, '', 3, { a: 1 }, ['success']]) {
+      const [e] = ActionHistoryOps.collapse([marker(T - 30, flow(), 'activity:begin'), marker(T - 10, flow(), 'activity:end', { result })], {});
+      expect(e, JSON.stringify(result)).to.not.have.property('end');
+    }
+  });
+
+  it('collapse drops malformed failed parts and keeps the result', () => {
+    for (const failed of [null, 'groups', ['groups'], { items: 'groups', total: 1 }, { items: ['groups', 3], total: 2 }, { items: ['groups'] }, { items: ['groups', 'rules'], total: 1 }]) {
+      const [e] = ActionHistoryOps.collapse([marker(T - 30, flow(), 'activity:begin'), marker(T - 10, flow(), 'activity:end', { result: 'success', failed })], {});
+      expect(e.end, JSON.stringify(failed)).to.eql({ result: 'success' });
+    }
+  });
+
   it('collapse gives a flow without an end marker no end', () => {
     const [e] = ActionHistoryOps.collapse([marker(T - 30, flow(), 'activity:begin'), row(T - 20, flow())], {});
     expect(e).to.not.have.property('end');
