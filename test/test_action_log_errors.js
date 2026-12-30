@@ -101,3 +101,57 @@ describe('error log lines of requests and history rows', () => {
     });
   }
 });
+
+// netbot's `get` case is the only place a get is noted for recording; without the note the
+// OpenVPN reset (`get vpnreset`) never reaches action:history. The case is run as netbot has it.
+describe('netbot get case', () => {
+  const nop = () => {};
+  const events = [];
+  const client = { get: nop, getAsync: async () => null, delAsync: async () => {} };
+  const ControllerBot = proxyquire('../lib/ControllerBot.js', {
+    '../net2/logger.js': () => ({ error: nop, warn: nop, info: nop, debug: nop }),
+    '../util/audit.js': nop,
+    '../util/redis_manager.js': { getRedisClient: () => client, getPublishClient: () => client },
+    '../sensor/SensorEventManager.js': { getInstance: () => ({ emitEvent: (e) => events.push(e) }) },
+    '../net2/Firewalla.js': { isDevelopmentVersion: () => false },
+    '../net2/Message.js': {},
+    '../net2/Constants.js': {},
+    '../util/util.js': {},
+    './ActionObjectId.js': { of: nop },
+  });
+
+  // the body of `case "get": {…}` in msgHandler's switch on the request's mtype
+  const getCase = () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'controllers/netbot.js'), 'utf8');
+    const handler = source.indexOf('async msgHandler(');
+    expect(handler, 'msgHandler').to.be.above(-1);
+    const start = source.indexOf('case "get": {', handler);
+    expect(start, 'case "get"').to.be.above(-1);
+    const open = source.indexOf('{', start);
+    let depth = 0;
+    for (let i = open; i < source.length; i++) {
+      if (source[i] === '{') depth++;
+      else if (source[i] === '}' && --depth === 0) return source.slice(open + 1, i);
+    }
+    throw new Error('case "get" has no end');
+  };
+
+  it('notes get vpnreset so its op is recorded after the handler renames the item', async () => {
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const run = new AsyncFunction('gid', 'msg', 'appInfo', 'cloudOptions', getCase());
+    const op = { id: 'op1', name: 'vpn.server.reset', v: 1, data: { server: 'openvpn' } };
+    const msg = { id: 'm-get', mtype: 'get', target: '0.0.0.0', appInfo: { eid: 'e1', platform: 'ios' },
+      data: { item: 'vpnreset', value: {}, op } };
+    const bot = Object.create(ControllerBot.prototype);
+    bot.getHandler = async (gid, m) => { m.data.item = 'device'; return { ovpnfile: 'profile-text' }; };
+    bot.simpleTxData = (m, result) => ({ sent: result });
+    expect(await run.call(bot, 'gid1', msg, msg.appInfo, {})).to.eql({ sent: { ovpnfile: 'profile-text' } });
+
+    events.length = 0;
+    await bot.recordTracelog(msg, { code: 200, data: { ovpnfile: 'profile-text' } });
+    const recorded = events.filter(e => e.type === 'RecordAction');
+    expect(recorded).to.have.lengthOf(1);
+    expect(recorded[0].action.action).to.eql({ mtype: 'get', item: 'vpnreset', value: {}, op });
+    expect(util.inspect(recorded, { depth: Infinity })).to.not.include('profile-text');
+  });
+});
