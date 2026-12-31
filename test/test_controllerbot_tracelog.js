@@ -534,6 +534,21 @@ describe('Test ControllerBot.recordTracelog get', function () {
     expect(events.filter(e => e.type === 'RecordAction')).to.have.lengthOf(0);
   });
 
+  it('records no later get answered before netbot notes it on a reused request', async () => {
+    const msg = { id: 'tracelog-test-get-early', mtype: 'get', target: '0.0.0.0', appInfo,
+      data: ActionOp.normalize({ item: 'vpnreset', value: {}, op }) };
+    const bot = Object.create(ControllerBot.prototype);
+    bot.noteRecordedGet(msg);
+    msg.data.item = 'device';
+    events = [];
+    await bot.recordTracelog(msg, { code: 200 });
+    expect(events.filter(e => e.type === 'RecordAction')).to.have.lengthOf(1);
+    // the next get on the same object is refused (401) before the get case runs
+    events = [];
+    await bot.recordTracelog(msg, { code: 401 });
+    expect(events.filter(e => e.type === 'RecordAction')).to.have.lengthOf(0);
+  });
+
   it('records no other get', async () => {
     for (const item of ['vpn', 'device', 'host', 'policy', 'flows', 'shadowsocksResetConfig'])
       expect(await record(item), item).to.have.lengthOf(0);

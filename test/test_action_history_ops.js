@@ -168,10 +168,10 @@ describe('ActionHistoryOps.collapse', () => {
     }
   });
 
-  it('collapse drops malformed failed parts and keeps the result', () => {
+  it('collapse takes no end from a marker with malformed failed parts', () => {
     for (const failed of [null, 'groups', ['groups'], { items: 'groups', total: 1 }, { items: ['groups', 3], total: 2 }, { items: ['groups'] }, { items: ['groups', 'rules'], total: 1 }]) {
       const [e] = ActionHistoryOps.collapse([marker(T - 30, flow(), 'activity:begin'), marker(T - 10, flow(), 'activity:end', { result: 'success', failed })], {});
-      expect(e.end, JSON.stringify(failed)).to.eql({ result: 'success' });
+      expect(e, JSON.stringify(failed)).to.not.have.property('end');
     }
   });
 
